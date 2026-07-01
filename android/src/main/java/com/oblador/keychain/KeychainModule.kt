@@ -80,6 +80,7 @@ class KeychainModule(reactContext: ReactApplicationContext) :
       const val ACCESSIBLE = "accessible"
       const val AUTH_PROMPT = "authenticationPrompt"
       const val AUTH_TYPE = "authenticationType"
+      const val AUTH_FRESHNESS = "authenticationFreshness"
       const val SERVICE = "service"
       const val SERVER = "server"
       const val SECURITY_LEVEL = "securityLevel"
@@ -87,6 +88,14 @@ class KeychainModule(reactContext: ReactApplicationContext) :
       const val USERNAME = "username"
       const val PASSWORD = "password"
       const val STORAGE = "storage"
+    }
+  }
+
+  /** `authenticationFreshness` option values (see AUTHENTICATION_FRESHNESS). */
+  internal annotation class AuthFreshness {
+    companion object {
+      const val ALLOW_REUSE = "AllowReuse"
+      const val REQUIRE_FRESH = "RequireFresh"
     }
   }
 
@@ -344,8 +353,9 @@ class KeychainModule(reactContext: ReactApplicationContext) :
             cipher.isAuthSupported(), Build.VERSION.SDK_INT
           )
           val promptInfo = getPromptInfo(options, authenticators)
+          val requireFreshAuth = getRequireFreshAuth(options)
           val decryptionResult =
-            decryptToResult(resultSet.keyAlias ?: alias, cipher, resultSet, promptInfo)
+            decryptToResult(resultSet.keyAlias ?: alias, cipher, resultSet, promptInfo, requireFreshAuth)
           val credentials = Arguments.createMap()
           credentials.putString(Maps.SERVICE, alias)
           credentials.putString(Maps.USERNAME, decryptionResult.username)
@@ -524,9 +534,10 @@ class KeychainModule(reactContext: ReactApplicationContext) :
     alias: String,
     storage: CipherStorage,
     resultSet: PrefsStorageBase.ResultSet,
-    promptInfo: PromptInfo
+    promptInfo: PromptInfo,
+    requireFreshAuth: Boolean = false
   ): DecryptionResult {
-    val handler = getInteractiveHandler(storage, promptInfo)
+    val handler = getInteractiveHandler(storage, promptInfo, requireFreshAuth)
     storage.decrypt(
       handler,
       alias,
@@ -569,11 +580,21 @@ class KeychainModule(reactContext: ReactApplicationContext) :
   /** Get instance of handler that resolves access to the keystore on system request. */
   private fun getInteractiveHandler(
     current: CipherStorage,
-    promptInfo: PromptInfo
+    promptInfo: PromptInfo,
+    requireFreshAuth: Boolean = false
   ): ResultHandler {
     val reactContext = reactApplicationContext
-    return ResultHandlerProvider.getHandler(reactContext, current, promptInfo)
+    return ResultHandlerProvider.getHandler(reactContext, current, promptInfo, requireFreshAuth)
   }
+
+  /**
+   * Whether the caller asked to force a fresh authentication prompt on this read
+   * (`authenticationFreshness: RequireFresh`), bypassing the ~5s post-auth key
+   * validity window. Defaults to false (reuse allowed) when the option is absent.
+   */
+  private fun getRequireFreshAuth(options: ReadableMap?): Boolean =
+    options?.takeIf { it.hasKey(Maps.AUTH_FRESHNESS) }?.getString(Maps.AUTH_FRESHNESS) ==
+      AuthFreshness.REQUIRE_FRESH
 
   /**
    * The "Current" CipherStorage is the cipherStorage with the highest API level that is lower than
