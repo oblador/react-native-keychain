@@ -1,6 +1,7 @@
 package com.oblador.keychain
 
 import android.content.Context
+import android.security.keystore.KeyInfo
 import android.util.Base64
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -12,7 +13,9 @@ import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.security.Key
 import java.security.KeyStore
+import java.security.spec.InvalidKeySpecException
 import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
@@ -85,6 +88,28 @@ class CipherStorageTest {
     }
   }
 
+  @Test fun temporaryKeyInfoFailurePreservesTheOriginalCredentialOnReadAndWrite() {
+    val service = alias()
+    val cipher = CipherStorageKeystoreAesGcm(reactContext, false)
+    val entry = encrypt(cipher, service)
+    val unavailable = object : CipherStorageKeystoreAesGcm(reactContext, false) {
+      override fun getKeyInfo(key: Key): KeyInfo =
+        throw InvalidKeySpecException("Keystore temporarily unavailable")
+    }
+
+    val read = ResultHandlerNonInteractive()
+    unavailable.decrypt(read, service, entry.username, entry.password, SecurityLevel.ANY)
+    assertNotNull(read.error)
+    val write = ResultHandlerNonInteractive()
+    unavailable.encrypt(write, service, "replacement", "password", SecurityLevel.ANY)
+    assertNotNull(write.error)
+
+    val recovered = ResultHandlerNonInteractive()
+    cipher.decrypt(recovered, service, entry.username, entry.password, SecurityLevel.ANY)
+    assertNull(recovered.error)
+    assertEquals("password 🔒\u0000secret", recovered.decryptionResult!!.password)
+  }
+
   @Test fun tamperingAndDeletedKeysFailWithoutReturningCredentials() {
     val cipher = CipherStorageKeystoreAesGcm(reactContext, false)
     val service = alias()
@@ -107,5 +132,6 @@ class CipherStorageTest {
     )
     assertNotNull(missingKey.error)
     assertNull(missingKey.decryptionResult)
+    assertFalse(service in cipher.getAllKeys())
   }
 }

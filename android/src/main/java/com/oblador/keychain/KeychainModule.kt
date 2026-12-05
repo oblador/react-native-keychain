@@ -15,7 +15,7 @@ import com.facebook.react.module.annotations.ReactModule
 import com.oblador.keychain.cipherStorage.CipherCache
 import com.oblador.keychain.cipherStorage.CipherStorage
 import com.oblador.keychain.cipherStorage.CipherStorage.DecryptionResult
-import com.oblador.keychain.cipherStorage.CipherStorageBase
+import com.oblador.keychain.cipherStorage.CipherStorage.KeyForWrite
 import com.oblador.keychain.cipherStorage.CipherStorageKeystoreAesCbc
 import com.oblador.keychain.cipherStorage.CipherStorageKeystoreAesGcm
 import com.oblador.keychain.cipherStorage.CipherStorageKeystoreRsaEcb
@@ -29,6 +29,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.isActive
+import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -201,13 +202,13 @@ class KeychainModule(reactContext: ReactApplicationContext) :
             accessControl, storage.isAuthSupported(), Build.VERSION.SDK_INT
           )
           val promptInfo = getPromptInfo(options, authenticators)
-          val result =
-            encryptToResult(alias, storage, username, password, level, promptInfo)
-          prefsStorage.storeEncryptedEntry(alias, result, authenticators, credentialKind)
+          storeCredentials(alias, storage, username, password, level, promptInfo, authenticators, credentialKind)
           val results = Arguments.createMap()
           results.putString(Maps.SERVICE, alias)
           results.putString(Maps.STORAGE, storage.getCipherStorageName())
           promise.resolve(results)
+        } catch (e: KeyStoreAccessException) {
+          promise.reject(Errors.E_STORAGE_ACCESS_ERROR, e)
         } catch (e: EmptyParameterException) {
           Log.e(KEYCHAIN_MODULE, e.message, e)
           promise.reject(Errors.E_INVALID_PARAMETERS, e)
@@ -220,6 +221,67 @@ class KeychainModule(reactContext: ReactApplicationContext) :
         }
       }
     }
+  }
+
+  private suspend fun storeCredentials(
+    service: String,
+    storage: CipherStorage,
+    username: String,
+    password: String,
+    level: SecurityLevel,
+    promptInfo: PromptInfo,
+    authenticators: Int?,
+    credentialKind: String,
+  ) {
+    val previous = prefsStorage.getEncryptedEntry(service)
+    val existingAlias = previous?.keyAlias ?: service
+    val key = storage.selectKeyForWrite(existingAlias, previous?.cipherStorageName, level)
+    val replacementAlias = key.alias.takeUnless { it == existingAlias }
+    val keyAlias = replacementAlias ?: previous?.keyAlias
+    val result = try {
+      encryptToResult(key, storage, username, password, level, promptInfo)
+    } catch (e: Throwable) {
+      replacementAlias?.let { storage.discardKey(it) }
+      throw e
+    }
+
+    try {
+      prefsStorage.storeEncryptedEntry(service, result, authenticators, credentialKind, keyAlias)
+    } catch (e: IOException) {
+      // DataStore aborts the edit on an I/O failure. Cancellation can race with commit.
+      replacementAlias?.let { storage.discardKey(it) }
+      throw e
+    }
+    if (replacementAlias != null && previous != null) {
+      try {
+        removeCredentialKey(service, previous)
+      } catch (e: Exception) {
+        Log.w(KEYCHAIN_MODULE, "Could not remove the previous Keystore key after replacement", e)
+      }
+    }
+  }
+
+  private fun CipherStorage.discardKey(alias: String) {
+    try {
+      removeKey(alias)
+    } catch (e: Exception) {
+      // Cleanup must not mask a failed write or report failure after a successful commit.
+      Log.w(KEYCHAIN_MODULE, "Could not remove unused Keystore key", e)
+    }
+  }
+
+  private fun keyAlias(service: String, entry: PrefsStorageBase.ResultSet): String? =
+    entry.keyAlias ?: service.ifEmpty { getCipherStorageByName(entry.cipherStorageName)?.getDefaultAliasServiceName() }
+
+  private fun removeCredentialKey(service: String, entry: PrefsStorageBase.ResultSet) {
+    val alias = keyAlias(service, entry) ?: return
+    // The empty service and a service named after a cipher's default alias can share a legacy key.
+    if (entry.keyAlias == null && cipherStorageMap.values.any { it.getDefaultAliasServiceName() == alias }) {
+      val otherService = if (service.isEmpty()) alias else ""
+      val other = prefsStorage.getEncryptedEntry(otherService)
+      if (other != null && keyAlias(otherService, other) == alias) return
+    }
+    getCipherStorageByName(entry.cipherStorageName)?.removeKey(alias)
   }
 
   @ReactMethod
@@ -271,7 +333,7 @@ class KeychainModule(reactContext: ReactApplicationContext) :
           )
           val promptInfo = getPromptInfo(options, authenticators)
           val decryptionResult =
-            decryptCredentials(alias, cipher, resultSet, promptInfo)
+            decryptToResult(resultSet.keyAlias ?: alias, cipher, resultSet, promptInfo)
           val credentials = Arguments.createMap()
           credentials.putString(Maps.SERVICE, alias)
           credentials.putString(Maps.USERNAME, decryptionResult.username)
@@ -328,23 +390,21 @@ class KeychainModule(reactContext: ReactApplicationContext) :
   }
 
   private fun resetGenericPassword(alias: String, promise: Promise) {
-    try {
-      // First we clean up the cipher storage (using the cipher storage that was used to store the
-      // entry)
-      val resultSet = prefsStorage.getEncryptedEntry(alias)
-      if (resultSet != null) {
-        val cipherStorage = getCipherStorageByName(resultSet.cipherStorageName)
-        cipherStorage?.removeKey(alias)
+    coroutineScope.launch {
+      mutex.withLock {
+        try {
+          val entry = prefsStorage.getEncryptedEntry(alias)
+          if (entry != null) removeCredentialKey(alias, entry)
+          prefsStorage.removeEntry(alias)
+          promise.resolve(true)
+        } catch (e: KeyStoreAccessException) {
+          Log.e(KEYCHAIN_MODULE, e.message!!)
+          promise.reject(Errors.E_STORAGE_ACCESS_ERROR, e)
+        } catch (fail: Throwable) {
+          Log.e(KEYCHAIN_MODULE, fail.message, fail)
+          promise.reject(Errors.E_INTERNAL_ERROR, fail)
+        }
       }
-      // And then we remove the entry in the shared preferences
-      prefsStorage.removeEntry(alias)
-      promise.resolve(true)
-    } catch (e: KeyStoreAccessException) {
-      Log.e(KEYCHAIN_MODULE, e.message!!)
-      promise.reject(Errors.E_STORAGE_ACCESS_ERROR, e)
-    } catch (fail: Throwable) {
-      Log.e(KEYCHAIN_MODULE, fail.message, fail)
-      promise.reject(Errors.E_INTERNAL_ERROR, fail)
     }
   }
 
@@ -447,39 +507,6 @@ class KeychainModule(reactContext: ReactApplicationContext) :
     cipherStorageMap[cipherStorage.getCipherStorageName()] = cipherStorage
   }
 
-  /**
-   * Extract credentials from current storage. In case if current storage is not matching results
-   * set then executed migration.
-   */
-  @Throws(KeychainException::class, KeyStoreAccessException::class)
-  private suspend fun decryptCredentials(
-    alias: String,
-    current: CipherStorage,
-    resultSet: PrefsStorageBase.ResultSet,
-    promptInfo: PromptInfo
-  ): DecryptionResult {
-    val storageName = resultSet.cipherStorageName
-
-    // The encrypted data is encrypted using the current CipherStorage, so we just decrypt and
-    // return
-    if (storageName == current.getCipherStorageName()) {
-      return decryptToResult(alias, current, resultSet, promptInfo)
-    }
-
-    // The encrypted data is encrypted using an older CipherStorage, so we need to decrypt the data
-    // first,
-    // then encrypt it using the current CipherStorage, then store it again and return
-    val oldStorage =
-      getCipherStorageByName(storageName)
-        ?: throw KeyStoreAccessException(
-          "Wrong cipher storage name '$storageName' or cipher not available"
-        )
-
-    // decrypt using the older cipher storage
-    val decryptionResult = decryptToResult(alias, oldStorage, resultSet, promptInfo)
-    return decryptionResult
-  }
-
   /** Try to decrypt with provided storage. */
   @Throws(KeychainException::class)
   private suspend fun decryptToResult(
@@ -509,15 +536,15 @@ class KeychainModule(reactContext: ReactApplicationContext) :
   /** Try to encrypt with provided storage. */
   @Throws(KeychainException::class)
   private suspend fun encryptToResult(
-    alias: String,
+    key: KeyForWrite,
     storage: CipherStorage,
     username: String,
     password: String,
     securityLevel: SecurityLevel,
-    promptInfo: PromptInfo
+    promptInfo: PromptInfo,
   ): CipherStorage.EncryptionResult {
     val handler = getInteractiveHandler(storage, promptInfo)
-    storage.encrypt(handler, alias, username, password, securityLevel)
+    storage.encrypt(handler, key, username, password, securityLevel)
     val error = handler.error
     if (error != null) {
       throw KeychainException(error.message, error)
@@ -535,43 +562,6 @@ class KeychainModule(reactContext: ReactApplicationContext) :
   ): ResultHandler {
     val reactContext = reactApplicationContext
     return ResultHandlerProvider.getHandler(reactContext, current, promptInfo)
-  }
-
-  /** Remove key from old storage and add it to the new storage. */
-  /* package */
-  @Throws(
-    KeyStoreAccessException::class,
-    KeychainException::class,
-    IllegalArgumentException::class
-  )
-  private suspend fun migrateCipherStorage(
-    service: String,
-    newCipherStorage: CipherStorage,
-    oldCipherStorage: CipherStorage,
-    decryptionResult: DecryptionResult,
-    promptInfo: PromptInfo
-  ) {
-
-    val username =
-      decryptionResult.username ?: throw IllegalArgumentException("Username cannot be null")
-    val password =
-      decryptionResult.password ?: throw IllegalArgumentException("Password cannot be null")
-    // don't allow to degrade security level when transferring, the new
-    // storage should be as safe as the old one.
-    val encryptionResult = encryptToResult(
-      service,
-      newCipherStorage,
-      username,
-      password,
-      decryptionResult.getSecurityLevel(),
-      promptInfo
-    )
-
-    // store the encryption result
-    prefsStorage.storeEncryptedEntry(service, encryptionResult)
-
-    // clean up the old cipher storage
-    oldCipherStorage.removeKey(service)
   }
 
   /**

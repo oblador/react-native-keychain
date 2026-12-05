@@ -43,6 +43,10 @@ await Keychain.setGenericPassword('session', 'example-token', {
 
 Reads use the cipher recorded with the entry. Changing the default for new writes does not automatically re-encrypt existing credentials. See [Common questions](./faq.md) before upgrading older Android installations.
 
+When an encrypted credential exists but Android cannot access its key, the read rejects. A later read can succeed after a temporary Keystore failure clears. Only initialize a new credential when the read returns `false`.
+
+An overwrite that needs a replacement key records its new alias alongside the ciphertext. Older library versions that only look up keys by service or server cannot read those replacement entries after a downgrade.
+
 ### Security levels
 
 [`SECURITY_LEVEL`](./api/enumerations/SECURITY_LEVEL.md) expresses the required protection of Android key material:

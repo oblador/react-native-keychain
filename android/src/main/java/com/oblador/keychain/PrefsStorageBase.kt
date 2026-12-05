@@ -10,6 +10,7 @@ interface PrefsStorageBase {
     usernameBytes: ByteArray?,
     passwordBytes: ByteArray?,
     val authenticators: Int? = null,
+    val keyAlias: String? = null,
   ) : CipherResult<ByteArray?>(usernameBytes, passwordBytes)
 
   fun getEncryptedEntry(service: String): ResultSet?
@@ -25,6 +26,7 @@ interface PrefsStorageBase {
     encryptionResult: EncryptionResult,
     authenticators: Int? = null,
     credentialKind: String? = null,
+    keyAlias: String? = null,
   )
 
   /**

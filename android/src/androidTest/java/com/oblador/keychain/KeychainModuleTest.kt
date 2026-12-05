@@ -1,11 +1,14 @@
 package com.oblador.keychain
 
 import android.content.Context
+import android.util.Base64
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.facebook.react.bridge.*
 import com.facebook.react.soloader.OpenSourceMergedSoMapping
 import com.facebook.soloader.SoLoader
+import com.oblador.keychain.cipherStorage.CipherStorageKeystoreAesGcm
+import com.oblador.keychain.resultHandler.ResultHandlerNonInteractive
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -85,8 +88,55 @@ class KeychainModuleTest {
       val read = call { module.getGenericPasswordForOptions(options(), it) } as ReadableMap
       assertEquals(cipher, read.getString("storage"))
       assertTrue(read.getString("password") == "password")
-      call { module.resetGenericPasswordForOptions(options(), it) }
     }
+  }
+
+  @Test fun rotatingTheDefaultCredentialPreservesANamedServiceSharingItsLegacyKey() {
+    val cipher = "KeystoreAESGCM_NoAuth"
+    val default = Arguments.createMap().apply { putString("storage", cipher) }
+    val named = Arguments.createMap().apply { putString("service", cipher); putString("storage", cipher) }
+    try {
+      val legacyCipher = CipherStorageKeystoreAesGcm(NativeTestContext(context), false)
+      val prefs = context.getSharedPreferences("RN_KEYCHAIN", Context.MODE_PRIVATE).edit()
+      for ((service, password) in listOf("" to "first", cipher to "second")) {
+        val handler = ResultHandlerNonInteractive()
+        legacyCipher.encrypt(handler, service, "user", password, SecurityLevel.ANY)
+        val result = requireNotNull(handler.encryptionResult)
+        prefs.putString("$service:c", cipher)
+          .putString("$service:u", Base64.encodeToString(result.username, Base64.DEFAULT))
+          .putString("$service:p", Base64.encodeToString(result.password, Base64.DEFAULT))
+      }
+      assertTrue(prefs.commit())
+      default.putString("storage", "KeystoreAESCBC")
+      assertTrue(call { module.setGenericPasswordForOptions(default, "default", "updated", it) } is ReadableMap)
+
+      val kept = call { module.getGenericPasswordForOptions(named, it) } as ReadableMap
+      assertEquals("second", kept.getString("password"))
+      assertEquals(true, call { module.resetGenericPasswordForOptions(named, it) })
+      val rotated = call { module.getGenericPasswordForOptions(default, it) } as ReadableMap
+      assertEquals("updated", rotated.getString("password"))
+    } finally {
+      call { module.resetGenericPasswordForOptions(default, it) }
+      call { module.resetGenericPasswordForOptions(named, it) }
+    }
+  }
+
+  @Test fun failedCipherChangeLeavesTheOriginalPasswordReadable() {
+    assertTrue(call { module.setGenericPasswordForOptions(options(), "old", "original", it) } is ReadableMap)
+    val rsa = options().apply { putString("storage", "KeystoreRSAECB") }
+    // A 2048-bit RSA key cannot encrypt this password.
+    assertTrue(call { module.setGenericPasswordForOptions(rsa, "new", "x".repeat(512), it) } is Rejected)
+    val original = call { module.getGenericPasswordForOptions(options(), it) } as ReadableMap
+    assertEquals("original", original.getString("password"))
+  }
+
+  @Test fun storedCredentialsWithAMissingKeyRejectBothReadsAndLeaveTheAliasAbsent() {
+    assertTrue(call { module.setGenericPasswordForOptions(options(), "old", "original", it) } is ReadableMap)
+    val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null); deleteEntry(service) }
+    assertEquals(Rejected("E_STORAGE_ACCESS_ERROR"), call { module.getGenericPasswordForOptions(options(), it) })
+    assertEquals(Rejected("E_STORAGE_ACCESS_ERROR"), call { module.getInternetCredentialsForServer(service, null, it) })
+    assertFalse(keyStore.containsAlias(service))
+    assertEquals(true, call { module.hasGenericPasswordForOptions(options(), it) })
   }
 
   @Test fun unknownCipherRecordsRejectInsteadOfReportingMissing() {

@@ -9,6 +9,7 @@ import android.util.Log
 import com.facebook.react.bridge.ReactApplicationContext
 import com.oblador.keychain.KeychainModule.KnownCiphers
 import com.oblador.keychain.SecurityLevel
+import com.oblador.keychain.cipherStorage.CipherStorage.KeyForWrite
 import com.oblador.keychain.resultHandler.CryptoContext
 import com.oblador.keychain.resultHandler.CryptoOperation
 import com.oblador.keychain.resultHandler.ResultHandler
@@ -17,14 +18,13 @@ import java.io.IOException
 import java.security.GeneralSecurityException
 import java.security.Key
 import java.security.spec.KeySpec
-import java.util.concurrent.atomic.AtomicInteger
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.GCMParameterSpec
 
-class CipherStorageKeystoreAesGcm(
+open class CipherStorageKeystoreAesGcm(
     reactContext: ReactApplicationContext, private val requiresAuth: Boolean
 ) : CipherStorageBase(reactContext) {
 
@@ -76,20 +76,19 @@ class CipherStorageKeystoreAesGcm(
     @Throws(KeychainException::class)
     override fun encrypt(
         handler: ResultHandler,
-        alias: String,
+        keyForWrite: KeyForWrite,
         username: String,
         password: String,
-        level: SecurityLevel
+        level: SecurityLevel,
     ) {
 
         throwIfInsufficientLevel(level)
 
-        val safeAlias = getDefaultAliasIfEmpty(alias, getDefaultAliasServiceName())
-        val retries = AtomicInteger(1)
+        val safeAlias = getDefaultAliasIfEmpty(keyForWrite.alias, getDefaultAliasServiceName())
         var key: Key? = null
 
         try {
-            key = extractGeneratedKey(safeAlias, level, retries)
+            key = keyForWrite.existing ?: getOrCreateKey(safeAlias, level)
 
             val result = CipherStorage.EncryptionResult(
                 encryptString(key, username), encryptString(key, password), this
@@ -123,11 +122,10 @@ class CipherStorageKeystoreAesGcm(
         throwIfInsufficientLevel(level)
 
         val safeAlias = getDefaultAliasIfEmpty(alias, getDefaultAliasServiceName())
-        val retries = AtomicInteger(1)
         var key: Key? = null
 
         try {
-            key = extractGeneratedKey(safeAlias, level, retries)
+            key = getExistingKey(safeAlias)
             val results = CipherStorage.DecryptionResult(
                 decryptBytes(key, username), decryptBytes(key, password)
             )

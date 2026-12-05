@@ -9,6 +9,7 @@ import android.util.Log
 import com.facebook.react.bridge.ReactApplicationContext
 import com.oblador.keychain.KeychainModule.KnownCiphers
 import com.oblador.keychain.SecurityLevel
+import com.oblador.keychain.cipherStorage.CipherStorage.KeyForWrite
 import com.oblador.keychain.resultHandler.CryptoContext
 import com.oblador.keychain.resultHandler.CryptoOperation
 import com.oblador.keychain.resultHandler.ResultHandler
@@ -24,7 +25,6 @@ import java.security.KeyStoreException
 import java.security.NoSuchAlgorithmException
 import java.security.spec.InvalidKeySpecException
 import java.security.spec.X509EncodedKeySpec
-import java.util.concurrent.atomic.AtomicInteger
 import javax.crypto.NoSuchPaddingException
 
 
@@ -52,17 +52,16 @@ class CipherStorageKeystoreRsaEcb(reactContext: ReactApplicationContext) :
     @Throws(KeychainException::class)
     override fun encrypt(
         handler: ResultHandler,
-        alias: String,
+        keyForWrite: KeyForWrite,
         username: String,
         password: String,
-        level: SecurityLevel
+        level: SecurityLevel,
     ) {
         throwIfInsufficientLevel(level)
 
-        val safeAlias = getDefaultAliasIfEmpty(alias, getDefaultAliasServiceName())
-        val retries = AtomicInteger(1)
+        val safeAlias = getDefaultAliasIfEmpty(keyForWrite.alias, getDefaultAliasServiceName())
         try {
-            extractGeneratedKey(safeAlias, level, retries)
+            keyForWrite.existing ?: getOrCreateKey(safeAlias, level)
             val result = innerEncryptedCredentials(safeAlias, password, username)
             handler.onEncrypt(result, null)
         } catch (fail: Throwable) {
@@ -102,12 +101,10 @@ class CipherStorageKeystoreRsaEcb(reactContext: ReactApplicationContext) :
         throwIfInsufficientLevel(level)
 
         val safeAlias = getDefaultAliasIfEmpty(alias, getDefaultAliasServiceName())
-        val retries = AtomicInteger(1)
         var key: Key? = null
 
         try {
-            // key is always NOT NULL otherwise GeneralSecurityException raised
-            key = extractGeneratedKey(safeAlias, level, retries)
+            key = getExistingKey(safeAlias)
 
             val results =
                 CipherStorage.DecryptionResult(

@@ -48,6 +48,7 @@ class DataStorePrefsStorage(
       Base64.decode(username, Base64.DEFAULT),
       Base64.decode(password, Base64.DEFAULT),
       snapshot[intPreferencesKey("$service:a")],
+      snapshot[stringPreferencesKey("$service:keyAlias")],
     )
   }
 
@@ -67,6 +68,7 @@ class DataStorePrefsStorage(
         it.remove(keyForCipherStorage)
         it.remove(intPreferencesKey("$service:a"))
         it.remove(stringPreferencesKey("$service:k"))
+        it.remove(stringPreferencesKey("$service:keyAlias"))
       }
     }
   }
@@ -76,6 +78,7 @@ class DataStorePrefsStorage(
     encryptionResult: CipherStorage.EncryptionResult,
     authenticators: Int?,
     credentialKind: String?,
+    keyAlias: String?,
   ) {
     val keyForUsername = stringPreferencesKey(getKeyForUsername(service))
     val keyForPassword = stringPreferencesKey(getKeyForPassword(service))
@@ -85,6 +88,8 @@ class DataStorePrefsStorage(
         it[keyForUsername] = Base64.encodeToString(encryptionResult.username, Base64.DEFAULT)
         it[keyForPassword] = Base64.encodeToString(encryptionResult.password, Base64.DEFAULT)
         it[keyForCipherStorage] = encryptionResult.cipherName
+        val aliasKey = stringPreferencesKey("$service:keyAlias")
+        if (keyAlias == null) it.remove(aliasKey) else it[aliasKey] = keyAlias
         val authKey = intPreferencesKey("$service:a")
         if (authenticators == null) it.remove(authKey) else it[authKey] = authenticators
         val kindKey = stringPreferencesKey("$service:k")

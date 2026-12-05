@@ -18,6 +18,7 @@ class KeychainException : GeneralSecurityException {
   constructor(message: String?, t: Throwable?) : super(message, t) {
     this.errorCode = when (t) {
       is KeyPermanentlyInvalidatedException -> Errors.E_AUTH_INVALIDATED
+      is KeyStoreAccessException -> Errors.E_STORAGE_ACCESS_ERROR
       is KeychainException -> t.errorCode
       else -> Errors.E_INTERNAL_ERROR
     }
