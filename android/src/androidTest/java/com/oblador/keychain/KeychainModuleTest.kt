@@ -121,6 +121,21 @@ class KeychainModuleTest {
     }
   }
 
+  @Test fun writingANewCredentialDoesNotReplaceAnExistingUnownedAlias() {
+    val existingCipher = CipherStorageKeystoreAesGcm(NativeTestContext(context), false)
+    val existing = ResultHandlerNonInteractive()
+    existingCipher.encrypt(existing, service, "other", "original", SecurityLevel.ANY)
+    val ciphertext = requireNotNull(existing.encryptionResult)
+
+    val options = options().apply { putString("storage", "KeystoreAESCBC") }
+    assertTrue(call { module.setGenericPasswordForOptions(options, "user", "new", it) } is ReadableMap)
+    assertEquals("new", (call { module.getGenericPasswordForOptions(options, it) } as ReadableMap).getString("password"))
+    assertEquals(true, call { module.resetGenericPasswordForOptions(options, it) })
+    val preserved = ResultHandlerNonInteractive()
+    existingCipher.decrypt(preserved, service, ciphertext.username, ciphertext.password, SecurityLevel.ANY)
+    assertEquals("original", requireNotNull(preserved.decryptionResult).password)
+  }
+
   @Test fun failedCipherChangeLeavesTheOriginalPasswordReadable() {
     assertTrue(call { module.setGenericPasswordForOptions(options(), "old", "original", it) } is ReadableMap)
     val rsa = options().apply { putString("storage", "KeystoreRSAECB") }
