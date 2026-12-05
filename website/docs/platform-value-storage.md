@@ -43,9 +43,9 @@ await Keychain.setGenericPassword('session', 'example-token', {
 
 Reads use the cipher recorded with the entry. Changing the default for new writes does not automatically re-encrypt existing credentials. See [Common questions](./faq.md) before upgrading older Android installations.
 
-When an encrypted credential exists but Android cannot access its key, the read rejects. A later read can succeed after a temporary Keystore failure clears. Only initialize a new credential when the read returns `false`.
+When an encrypted credential exists but Android cannot access its key, the read rejects. A later read can succeed after a temporary Keystore failure clears. A `false` result means the credential is missing. For `E_AUTH_INVALIDATED`, ask the user to sign in again and save the fresh credential under the same service or server.
 
-An overwrite that needs a replacement key records its new alias alongside the ciphertext. Older library versions that only look up keys by service or server cannot read those replacement entries after a downgrade.
+An overwrite that needs a replacement key records its new alias alongside the ciphertext. Older library versions that only look up keys by service or server cannot read those replacement entries after a downgrade. If the app saves fresh credentials on the older version, those credentials remain readable after upgrading again.
 
 ### Security levels
 

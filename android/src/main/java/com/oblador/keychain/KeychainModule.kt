@@ -4,6 +4,7 @@ import android.os.Build
 import android.text.TextUtils
 import android.util.Log
 import androidx.annotation.StringDef
+import androidx.annotation.VisibleForTesting
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt.PromptInfo
 import com.facebook.react.bridge.Arguments
@@ -235,24 +236,35 @@ class KeychainModule(reactContext: ReactApplicationContext) :
   ) {
     val previous = prefsStorage.getEncryptedEntry(service)
     val existingAlias = previous?.keyAlias ?: service
-    val key = storage.selectKeyForWrite(existingAlias, previous?.cipherStorageName, level)
-    val replacementAlias = key.alias.takeUnless { it == existingAlias }
-    val keyAlias = replacementAlias ?: previous?.keyAlias
-    val result = try {
-      encryptToResult(key, storage, username, password, level, promptInfo)
-    } catch (e: Throwable) {
-      replacementAlias?.let { storage.discardKey(it) }
-      throw e
+    var key = storage.selectKeyForWrite(existingAlias, previous?.cipherStorageName, level)
+    suspend fun encrypt(selected: KeyForWrite): CipherStorage.EncryptionResult {
+      try {
+        return encryptToResult(selected, storage, username, password, level, promptInfo)
+      } catch (e: Throwable) {
+        if (selected.generated) storage.discardKey(selected.alias)
+        throw e
+      }
     }
 
+    val result = try {
+      encrypt(key)
+    } catch (e: KeychainException) {
+      // Some providers report permanent invalidation only when the cipher first uses the key.
+      if (key.existing == null || e.errorCode != Errors.E_AUTH_INVALIDATED) throw e
+      key = KeyForWrite.replacement()
+      encrypt(key)
+    }
+
+    val replacing = key.alias != existingAlias
+    val keyAlias = if (replacing) key.alias else previous?.keyAlias
     try {
       prefsStorage.storeEncryptedEntry(service, result, authenticators, credentialKind, keyAlias)
     } catch (e: IOException) {
       // DataStore aborts the edit on an I/O failure. Cancellation can race with commit.
-      replacementAlias?.let { storage.discardKey(it) }
+      if (key.generated) storage.discardKey(key.alias)
       throw e
     }
-    if (replacementAlias != null && previous != null) {
+    if (replacing && previous != null) {
       try {
         removeCredentialKey(service, previous)
       } catch (e: Exception) {
@@ -503,7 +515,8 @@ class KeychainModule(reactContext: ReactApplicationContext) :
     promise.resolve(getSecurityLevel(useBiometry, usePasscode).name)
   }
 
-  private fun addCipherStorageToMap(cipherStorage: CipherStorage) {
+  @VisibleForTesting
+  internal fun addCipherStorageToMap(cipherStorage: CipherStorage) {
     cipherStorageMap[cipherStorage.getCipherStorageName()] = cipherStorage
   }
 

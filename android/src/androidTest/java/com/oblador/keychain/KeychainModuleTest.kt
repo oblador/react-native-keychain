@@ -1,6 +1,7 @@
 package com.oblador.keychain
 
 import android.content.Context
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.util.Base64
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -14,7 +15,9 @@ import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.security.Key
 import java.security.KeyStore
+import java.security.UnrecoverableKeyException
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
@@ -152,6 +155,74 @@ class KeychainModuleTest {
     assertEquals(Rejected("E_STORAGE_ACCESS_ERROR"), call { module.getInternetCredentialsForServer(service, null, it) })
     assertFalse(keyStore.containsAlias(service))
     assertEquals(true, call { module.hasGenericPasswordForOptions(options(), it) })
+    assertTrue(call { module.setGenericPasswordForOptions(options(), "user", "new sign-in", it) } is ReadableMap)
+    assertEquals("new sign-in", (call { module.getGenericPasswordForOptions(options(), it) } as ReadableMap).getString("password"))
+  }
+
+  @Test fun temporaryLookupFailureRejectsButConfirmedInvalidationAllowsANewSignIn() {
+    val cipher = "KeystoreAESGCM_NoAuth"
+    val options = options().apply { putString("storage", cipher) }
+    assertTrue(call { module.setGenericPasswordForOptions(options, "user", "original", it) } is ReadableMap)
+    var failure = UnrecoverableKeyException("Provider unavailable")
+    val faulty = object : CipherStorageKeystoreAesGcm(NativeTestContext(context), false) {
+      override fun readKey(alias: String): Key? {
+        if (alias == service) throw failure
+        return super.readKey(alias)
+      }
+    }
+    module.addCipherStorageToMap(faulty)
+    val originalKeys = faulty.getAllKeys()
+    assertEquals(Rejected("E_STORAGE_ACCESS_ERROR"), call {
+      module.setGenericPasswordForOptions(options, "user", "discarded", it)
+    })
+    assertEquals(originalKeys, faulty.getAllKeys())
+
+    failure = UnrecoverableKeyException("Wrapped provider failure").apply {
+      initCause(KeyPermanentlyInvalidatedException())
+    }
+    assertEquals(Rejected("E_AUTH_INVALIDATED"), call { module.getGenericPasswordForOptions(options, it) })
+    assertEquals(originalKeys, faulty.getAllKeys())
+    assertTrue(call { module.setGenericPasswordForOptions(options, "user", "new sign-in", it) } is ReadableMap)
+    val read = call { module.getGenericPasswordForOptions(options, it) } as ReadableMap
+    assertEquals("new sign-in", read.getString("password"))
+    assertFalse(service in faulty.getAllKeys())
+    assertEquals(true, call { module.resetGenericPasswordForOptions(options, it) })
+    assertEquals(originalKeys - service, faulty.getAllKeys())
+  }
+
+  @Test fun invalidationAtEncryptionRetriesOnlyForAnExistingKeyAndCleansUpFailedNewKeys() {
+    val options = options().apply { putString("storage", "KeystoreAESGCM_NoAuth") }
+    var failEveryKey = true
+    val faulty = object : CipherStorageKeystoreAesGcm(NativeTestContext(context), false) {
+      override fun encryptString(key: Key, value: String): ByteArray {
+        if (failEveryKey || getKeyInfo(key).keystoreAlias == service) throw KeyPermanentlyInvalidatedException()
+        return super.encryptString(key, value)
+      }
+    }
+    module.addCipherStorageToMap(faulty)
+    val before = faulty.getAllKeys()
+    assertEquals(Rejected("E_AUTH_INVALIDATED"), call {
+      module.setGenericPasswordForOptions(options, "user", "first", it)
+    })
+    assertEquals(before, faulty.getAllKeys())
+    assertEquals(false, call { module.hasGenericPasswordForOptions(options(), it) })
+
+    module.addCipherStorageToMap(CipherStorageKeystoreAesGcm(NativeTestContext(context), false))
+    assertTrue(call { module.setGenericPasswordForOptions(options, "user", "original", it) } is ReadableMap)
+    assertTrue(call { module.setGenericPasswordForOptions(options, "user", "updated", it) } is ReadableMap)
+    assertEquals(before + service, faulty.getAllKeys())
+
+    module.addCipherStorageToMap(faulty)
+    assertEquals(Rejected("E_AUTH_INVALIDATED"), call {
+      module.setGenericPasswordForOptions(options, "user", "discarded", it)
+    })
+    assertEquals(before + service, faulty.getAllKeys())
+    assertEquals("updated", (call { module.getGenericPasswordForOptions(options, it) } as ReadableMap).getString("password"))
+    failEveryKey = false
+    assertTrue(call { module.setGenericPasswordForOptions(options, "user", "new sign-in", it) } is ReadableMap)
+    assertEquals("new sign-in", (call { module.getGenericPasswordForOptions(options, it) } as ReadableMap).getString("password"))
+    assertEquals(true, call { module.resetGenericPasswordForOptions(options, it) })
+    assertEquals(before, faulty.getAllKeys())
   }
 
   @Test fun unknownCipherRecordsRejectInsteadOfReportingMissing() {

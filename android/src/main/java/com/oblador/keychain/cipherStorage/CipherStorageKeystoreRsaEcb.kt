@@ -61,7 +61,7 @@ class CipherStorageKeystoreRsaEcb(reactContext: ReactApplicationContext) :
 
         val safeAlias = getDefaultAliasIfEmpty(keyForWrite.alias, getDefaultAliasServiceName())
         try {
-            keyForWrite.existing ?: getOrCreateKey(safeAlias, level)
+            getOrCreateKey(keyForWrite, safeAlias, level)
             val result = innerEncryptedCredentials(safeAlias, password, username)
             handler.onEncrypt(result, null)
         } catch (fail: Throwable) {

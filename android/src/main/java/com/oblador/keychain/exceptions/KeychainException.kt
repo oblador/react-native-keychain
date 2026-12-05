@@ -4,6 +4,9 @@ import android.security.keystore.KeyPermanentlyInvalidatedException
 import com.oblador.keychain.KeychainModule.Errors
 import java.security.GeneralSecurityException
 
+internal fun Throwable.isPermanentlyInvalidated(): Boolean =
+  generateSequence(this) { it.cause }.any { it is KeyPermanentlyInvalidatedException }
+
 class KeychainException : GeneralSecurityException {
   val errorCode: String
 
@@ -16,10 +19,10 @@ class KeychainException : GeneralSecurityException {
   }
 
   constructor(message: String?, t: Throwable?) : super(message, t) {
-    this.errorCode = when (t) {
-      is KeyPermanentlyInvalidatedException -> Errors.E_AUTH_INVALIDATED
-      is KeyStoreAccessException -> Errors.E_STORAGE_ACCESS_ERROR
-      is KeychainException -> t.errorCode
+    this.errorCode = when {
+      t?.isPermanentlyInvalidated() == true -> Errors.E_AUTH_INVALIDATED
+      t is KeyStoreAccessException -> Errors.E_STORAGE_ACCESS_ERROR
+      t is KeychainException -> t.errorCode
       else -> Errors.E_INTERNAL_ERROR
     }
   }

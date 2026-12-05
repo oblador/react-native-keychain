@@ -44,11 +44,12 @@ class DataStorePrefsStorage(
     val password = snapshot[stringPreferencesKey(getKeyForPassword(service))] ?: return null
     val cipher = snapshot[stringPreferencesKey(getKeyForCipherStorage(service))] ?: return null
     return ResultSet(
-      cipher,
+      cipher.substringBefore(':'),
       Base64.decode(username, Base64.DEFAULT),
       Base64.decode(password, Base64.DEFAULT),
       snapshot[intPreferencesKey("$service:a")],
-      snapshot[stringPreferencesKey("$service:keyAlias")],
+      // Early builds of this change stored the alias in a separate preference.
+      if (':' in cipher) cipher.substringAfter(':') else snapshot[stringPreferencesKey("$service:keyAlias")],
     )
   }
 
@@ -87,9 +88,10 @@ class DataStorePrefsStorage(
       prefs.edit {
         it[keyForUsername] = Base64.encodeToString(encryptionResult.username, Base64.DEFAULT)
         it[keyForPassword] = Base64.encodeToString(encryptionResult.password, Base64.DEFAULT)
-        it[keyForCipherStorage] = encryptionResult.cipherName
-        val aliasKey = stringPreferencesKey("$service:keyAlias")
-        if (keyAlias == null) it.remove(aliasKey) else it[aliasKey] = keyAlias
+        // Every supported writer replaces :c, including older versions that use the service key.
+        val cipher = encryptionResult.cipherName
+        it[keyForCipherStorage] = if (keyAlias == null) cipher else "$cipher:$keyAlias"
+        it.remove(stringPreferencesKey("$service:keyAlias"))
         val authKey = intPreferencesKey("$service:a")
         if (authenticators == null) it.remove(authKey) else it[authKey] = authenticators
         val kindKey = stringPreferencesKey("$service:k")
@@ -101,11 +103,12 @@ class DataStorePrefsStorage(
   override val usedCipherNames: Set<String?>
     get() {
       val result: MutableSet<String?> = HashSet()
-      val keys = prefsData.asMap().keys.map { it.name }
+      val snapshot = prefsData
+      val keys = snapshot.asMap().keys.map { it.name }
       for (key in keys) {
         if (isKeyForCipherStorage(key)) {
-          val cipher = prefsData[stringPreferencesKey(key)]
-          result.add(cipher)
+          val cipher = snapshot[stringPreferencesKey(key)]
+          result.add(cipher?.substringBefore(':'))
         }
       }
       return result

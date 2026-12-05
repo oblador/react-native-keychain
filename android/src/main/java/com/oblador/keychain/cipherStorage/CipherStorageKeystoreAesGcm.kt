@@ -88,7 +88,7 @@ open class CipherStorageKeystoreAesGcm(
         var key: Key? = null
 
         try {
-            key = keyForWrite.existing ?: getOrCreateKey(safeAlias, level)
+            key = getOrCreateKey(keyForWrite, safeAlias, level)
 
             val result = CipherStorage.EncryptionResult(
                 encryptString(key, username), encryptString(key, password), this

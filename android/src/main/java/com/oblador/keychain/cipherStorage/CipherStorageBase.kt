@@ -4,7 +4,6 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
-import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyInfo
 import android.security.keystore.UserNotAuthenticatedException
 import android.util.Log
@@ -16,6 +15,7 @@ import com.oblador.keychain.cipherStorage.CipherStorage.KeyForWrite
 import com.oblador.keychain.cipherStorage.CipherStorageBase.DecryptBytesHandler
 import com.oblador.keychain.cipherStorage.CipherStorageBase.EncryptStringHandler
 import com.oblador.keychain.exceptions.KeychainException
+import com.oblador.keychain.exceptions.isPermanentlyInvalidated
 import com.oblador.keychain.exceptions.KeyStoreAccessException
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
@@ -31,7 +31,6 @@ import java.security.NoSuchAlgorithmException
 import java.security.ProviderException
 import java.security.UnrecoverableKeyException
 import java.util.Collections
-import java.util.UUID
 import javax.crypto.Cipher
 import javax.crypto.CipherOutputStream
 import javax.crypto.NoSuchPaddingException
@@ -177,12 +176,14 @@ abstract class CipherStorageBase(protected val applicationContext: Context) : Ci
     }
   }
 
+  @VisibleForTesting(otherwise = VisibleForTesting.PRIVATE)
+  protected open fun readKey(alias: String): Key? = getKeyStoreAndLoad().getKey(alias, null)
+
   private fun lookupKey(alias: String): Key? {
     return try {
-      getKeyStoreAndLoad().getKey(alias, null)
+      readKey(alias)
     } catch (e: UnrecoverableKeyException) {
       // Android can wrap a temporary provider failure in UnrecoverableKeyException.
-      (e.cause as? KeyPermanentlyInvalidatedException)?.let { throw KeychainException(it.message, it) }
       throw KeyStoreAccessException("Could not retrieve the Keystore key", e)
     }
   }
@@ -198,13 +199,17 @@ abstract class CipherStorageBase(protected val applicationContext: Context) : Ci
   override fun selectKeyForWrite(alias: String, previousCipher: String?, level: SecurityLevel): KeyForWrite {
     if (previousCipher == null || previousCipher == getCipherStorageName()) {
       val safeAlias = getDefaultAliasIfEmpty(alias, getDefaultAliasServiceName())
-      val key = lookupKey(safeAlias)
-      if (key == null && previousCipher == null) return KeyForWrite(alias)
-      if (key != null && previousCipher != null && matchesWriteOptions(key, level)) return KeyForWrite(alias, key)
+      try {
+        val key = lookupKey(safeAlias)
+        if (key == null && previousCipher == null) return KeyForWrite(alias)
+        if (key != null && previousCipher != null && matchesWriteOptions(key, level)) return KeyForWrite(alias, key)
+      } catch (e: GeneralSecurityException) {
+        if (!e.isPermanentlyInvalidated()) throw e
+      }
     }
     // A different cipher, a missing or unsuitable saved key, or an alias owned by
     // another entry all require a separate key until the new credential is committed.
-    return KeyForWrite("RNKeychain-replacement-${UUID.randomUUID()}")
+    return KeyForWrite.replacement()
   }
 
   private fun matchesWriteOptions(key: Key, level: SecurityLevel): Boolean =
@@ -212,8 +217,9 @@ abstract class CipherStorageBase(protected val applicationContext: Context) : Ci
       (level != SecurityLevel.SECURE_HARDWARE || validateKeySecurityLevel(level, key))
 
   /** Used for new writes only. Never replace a key already held under this alias. */
-  protected fun getOrCreateKey(safeAlias: String, level: SecurityLevel): Key {
-    val key = lookupKey(safeAlias) ?: return generateKeyAndStoreUnderAlias(safeAlias, level)
+  protected fun getOrCreateKey(selected: KeyForWrite, safeAlias: String, level: SecurityLevel): Key {
+    selected.existing?.let { return it }
+    val key = lookupKey(safeAlias) ?: return generateKeyAndStoreUnderAlias(safeAlias, level, selected)
     if (!matchesWriteOptions(key, level)) {
       throw KeyStoreAccessException("Existing Keystore key does not satisfy the requested configuration")
     }
@@ -351,7 +357,10 @@ abstract class CipherStorageBase(protected val applicationContext: Context) : Ci
 
   /** Get the most secured keystore */
   @Throws(GeneralSecurityException::class)
-  fun generateKeyAndStoreUnderAlias(alias: String, requiredLevel: SecurityLevel): Key {
+  fun generateKeyAndStoreUnderAlias(alias: String, requiredLevel: SecurityLevel): Key =
+    generateKeyAndStoreUnderAlias(alias, requiredLevel, null)
+
+  private fun generateKeyAndStoreUnderAlias(alias: String, requiredLevel: SecurityLevel, selected: KeyForWrite?): Key {
     // Firstly, try to generate the key as safe as possible (strongbox).
     // see https://developer.android.com/training/articles/keystore#HardwareSecurityModule
 
@@ -379,10 +388,12 @@ abstract class CipherStorageBase(protected val applicationContext: Context) : Ci
       }
     }
 
-    if (!validateKeySecurityLevel(requiredLevel, secretKey!!)) {
+    val generated = requireNotNull(secretKey)
+    selected?.generated = true
+    if (!validateKeySecurityLevel(requiredLevel, generated)) {
       throw KeychainException("Cannot generate keys with required security guarantees", Errors.E_INVALID_PARAMETERS)
     }
-    return secretKey
+    return generated
   }
 
   @Throws(GeneralSecurityException::class)

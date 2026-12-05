@@ -5,6 +5,7 @@ import com.oblador.keychain.resultHandler.ResultHandler
 import com.oblador.keychain.exceptions.KeychainException
 import com.oblador.keychain.exceptions.KeyStoreAccessException
 import java.security.Key
+import java.util.UUID
 
 @Suppress("unused", "MemberVisibilityCanBePrivate")
 interface CipherStorage {
@@ -14,7 +15,13 @@ interface CipherStorage {
   /** Basis for storing credentials in different data type formats. */
   abstract class CipherResult<T>(val username: T, val password: T)
 
-  class KeyForWrite internal constructor(val alias: String, internal val existing: Key? = null)
+  class KeyForWrite internal constructor(val alias: String, internal val existing: Key? = null) {
+    internal var generated = false
+
+    internal companion object {
+      fun replacement() = KeyForWrite("RNKeychain-replacement-${UUID.randomUUID()}")
+    }
+  }
 
   /** Credentials in bytes array, often a result of encryption. */
   class EncryptionResult(

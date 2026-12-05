@@ -134,11 +134,16 @@ export default function TestApp() {
         authenticationPrompt: prompt,
       }),
     // No accessControl on read: Android must recover the persisted prompt policy.
-    load: async () =>
-      credentials(
-        await store.get({ authenticationPrompt: prompt }),
-        'protected read'
-      ),
+    load: async () => {
+      const value = await store.get({ authenticationPrompt: prompt });
+      credentials(value, 'protected read');
+      if (Platform.OS === 'android' && mode === 'rsa') {
+        check(
+          value && value.storage === Keychain.STORAGE_TYPE.RSA,
+          'RSA storage'
+        );
+      }
+    },
     presence: async () => {
       check(await store.has(), 'protected has');
       const entries =

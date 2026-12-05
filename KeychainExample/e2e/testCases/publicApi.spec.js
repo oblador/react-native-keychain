@@ -92,7 +92,12 @@ describe('Public API through TurboModules and native storage', () => {
     await select('generic', 'rsa');
     // RSA encrypts with a public key; only decrypting requires authentication.
     await run('save');
+    await select('generic', 'biometric');
     await waitForAuthValidity();
+    await element(by.id('save')).tap();
+    await cancelBiometrics();
+    await result('save', 'error:E_AUTH_CANCELED');
+    await select('generic', 'rsa');
     await element(by.id('load')).tap();
     await enterBiometrics();
     await result('load');

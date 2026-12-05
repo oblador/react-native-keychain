@@ -88,7 +88,7 @@ class CipherStorageKeystoreAesCbc(reactContext: ReactApplicationContext) :
         val safeAlias = getDefaultAliasIfEmpty(keyForWrite.alias, getDefaultAliasServiceName())
 
         try {
-            val key = keyForWrite.existing ?: getOrCreateKey(safeAlias, level)
+            val key = getOrCreateKey(keyForWrite, safeAlias, level)
 
             val result = CipherStorage.EncryptionResult(
                 encryptString(key, username), encryptString(key, password), this
