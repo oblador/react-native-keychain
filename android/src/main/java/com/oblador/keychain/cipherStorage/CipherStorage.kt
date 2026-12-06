@@ -4,6 +4,8 @@ import com.oblador.keychain.SecurityLevel
 import com.oblador.keychain.resultHandler.ResultHandler
 import com.oblador.keychain.exceptions.KeychainException
 import com.oblador.keychain.exceptions.KeyStoreAccessException
+import java.security.Key
+import java.util.UUID
 
 @Suppress("unused", "MemberVisibilityCanBePrivate")
 interface CipherStorage {
@@ -12,6 +14,14 @@ interface CipherStorage {
 
   /** Basis for storing credentials in different data type formats. */
   abstract class CipherResult<T>(val username: T, val password: T)
+
+  class KeyForWrite internal constructor(val alias: String, internal val existing: Key? = null) {
+    internal var generated = false
+
+    internal companion object {
+      fun replacement() = KeyForWrite("RNKeychain-replacement-${UUID.randomUUID()}")
+    }
+  }
 
   /** Credentials in bytes array, often a result of encryption. */
   class EncryptionResult(
@@ -53,7 +63,15 @@ interface CipherStorage {
     alias: String,
     username: String,
     password: String,
-    level: SecurityLevel
+    level: SecurityLevel,
+  ) = encrypt(handler, KeyForWrite(alias), username, password, level)
+
+  fun encrypt(
+    handler: ResultHandler,
+    keyForWrite: KeyForWrite,
+    username: String,
+    password: String,
+    level: SecurityLevel,
   )
 
 
@@ -70,6 +88,9 @@ interface CipherStorage {
     password: ByteArray,
     level: SecurityLevel
   )
+
+  /** Select a key without modifying the alias of a committed credential. */
+  fun selectKeyForWrite(alias: String, previousCipher: String?, level: SecurityLevel): KeyForWrite
 
   /** Remove key (by alias) from storage. */
   @Throws(KeyStoreAccessException::class)

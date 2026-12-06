@@ -8,6 +8,7 @@ import android.util.Log
 import com.facebook.react.bridge.ReactApplicationContext
 import com.oblador.keychain.KeychainModule.KnownCiphers
 import com.oblador.keychain.SecurityLevel
+import com.oblador.keychain.cipherStorage.CipherStorage.KeyForWrite
 import com.oblador.keychain.cipherStorage.CipherStorageKeystoreAesCbc.IV.IV_LENGTH
 import com.oblador.keychain.resultHandler.ResultHandler
 import com.oblador.keychain.exceptions.KeychainException
@@ -15,7 +16,6 @@ import java.io.IOException
 import java.security.GeneralSecurityException
 import java.security.Key
 import java.security.spec.KeySpec
-import java.util.concurrent.atomic.AtomicInteger
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -77,26 +77,25 @@ class CipherStorageKeystoreAesCbc(reactContext: ReactApplicationContext) :
     @Throws(KeychainException::class)
     override fun encrypt(
         handler: ResultHandler,
-        alias: String,
+        keyForWrite: KeyForWrite,
         username: String,
         password: String,
-        level: SecurityLevel
+        level: SecurityLevel,
     ) {
 
         throwIfInsufficientLevel(level)
 
-        val safeAlias = getDefaultAliasIfEmpty(alias, getDefaultAliasServiceName())
-        val retries = AtomicInteger(1)
+        val safeAlias = getDefaultAliasIfEmpty(keyForWrite.alias, getDefaultAliasServiceName())
 
         try {
-            val key = extractGeneratedKey(safeAlias, level, retries)
+            val key = getOrCreateKey(keyForWrite, safeAlias, level)
 
             val result = CipherStorage.EncryptionResult(
                 encryptString(key, username), encryptString(key, password), this
             )
             handler.onEncrypt(result, null)
         } catch (fail: Throwable) {
-            throw KeychainException("Could not encrypt data with alias: $alias, error: ${fail.message}", fail)
+            throw KeychainException("Could not encrypt data with alias: $safeAlias, error: ${fail.message}", fail)
         }
     }
 
@@ -114,10 +113,9 @@ class CipherStorageKeystoreAesCbc(reactContext: ReactApplicationContext) :
         throwIfInsufficientLevel(level)
 
         val safeAlias = getDefaultAliasIfEmpty(alias, getDefaultAliasServiceName())
-        val retries = AtomicInteger(1)
 
         try {
-            val key = extractGeneratedKey(safeAlias, level, retries)
+            val key = getExistingKey(safeAlias)
 
             val results = CipherStorage.DecryptionResult(
                 decryptBytes(key, username), decryptBytes(key, password), getSecurityLevel(key)
