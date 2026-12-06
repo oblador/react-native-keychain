@@ -15,7 +15,6 @@ import com.oblador.keychain.cipherStorage.CipherStorage.KeyForWrite
 import com.oblador.keychain.cipherStorage.CipherStorageBase.DecryptBytesHandler
 import com.oblador.keychain.cipherStorage.CipherStorageBase.EncryptStringHandler
 import com.oblador.keychain.exceptions.KeychainException
-import com.oblador.keychain.exceptions.isPermanentlyInvalidated
 import com.oblador.keychain.exceptions.KeyStoreAccessException
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
@@ -203,8 +202,10 @@ abstract class CipherStorageBase(protected val applicationContext: Context) : Ci
         val key = lookupKey(safeAlias)
         if (key == null && previousCipher == null) return KeyForWrite(alias)
         if (key != null && previousCipher != null && matchesWriteOptions(key, level)) return KeyForWrite(alias, key)
-      } catch (e: GeneralSecurityException) {
-        if (!e.isPermanentlyInvalidated()) throw e
+      } catch (_: GeneralSecurityException) {
+        // An explicit save can stage a new key even when Android cannot classify the old one.
+      } catch (_: ProviderException) {
+        // Some Keystore providers report the same lookup or metadata failure at runtime.
       }
     }
     // A different cipher, a missing or unsuitable saved key, or an alias owned by

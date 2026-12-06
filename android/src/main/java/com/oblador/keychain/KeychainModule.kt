@@ -234,7 +234,7 @@ class KeychainModule(reactContext: ReactApplicationContext) :
     authenticators: Int?,
     credentialKind: String,
   ) {
-    val previous = prefsStorage.getEncryptedEntry(service)
+    val previous = prefsStorage.getKeyReference(service)
     val existingAlias = previous?.keyAlias ?: service
     var key = storage.selectKeyForWrite(existingAlias, previous?.cipherStorageName, level)
     suspend fun encrypt(selected: KeyForWrite): CipherStorage.EncryptionResult {
@@ -282,15 +282,15 @@ class KeychainModule(reactContext: ReactApplicationContext) :
     }
   }
 
-  private fun keyAlias(service: String, entry: PrefsStorageBase.ResultSet): String? =
+  private fun keyAlias(service: String, entry: PrefsStorageBase.KeyReference): String? =
     entry.keyAlias ?: service.ifEmpty { getCipherStorageByName(entry.cipherStorageName)?.getDefaultAliasServiceName() }
 
-  private fun removeCredentialKey(service: String, entry: PrefsStorageBase.ResultSet) {
+  private fun removeCredentialKey(service: String, entry: PrefsStorageBase.KeyReference) {
     val alias = keyAlias(service, entry) ?: return
     // The empty service and a service named after a cipher's default alias can share a legacy key.
     if (entry.keyAlias == null && cipherStorageMap.values.any { it.getDefaultAliasServiceName() == alias }) {
       val otherService = if (service.isEmpty()) alias else ""
-      val other = prefsStorage.getEncryptedEntry(otherService)
+      val other = prefsStorage.getKeyReference(otherService)
       if (other != null && keyAlias(otherService, other) == alias) return
     }
     getCipherStorageByName(entry.cipherStorageName)?.removeKey(alias)
@@ -405,7 +405,7 @@ class KeychainModule(reactContext: ReactApplicationContext) :
     coroutineScope.launch {
       mutex.withLock {
         try {
-          val entry = prefsStorage.getEncryptedEntry(alias)
+          val entry = prefsStorage.getKeyReference(alias)
           if (entry != null) removeCredentialKey(alias, entry)
           prefsStorage.removeEntry(alias)
           promise.resolve(true)
@@ -430,8 +430,7 @@ class KeychainModule(reactContext: ReactApplicationContext) :
   override fun hasInternetCredentialsForOptions(options: ReadableMap, promise: Promise) {
     val server = options.getString(Maps.SERVER)
     val alias = getAliasOrDefault(server)
-    val resultSet = prefsStorage.getEncryptedEntry(alias)
-    if (resultSet == null) {
+    if (prefsStorage.getKeyReference(alias) == null) {
       Log.e(KEYCHAIN_MODULE, "No entry found for service: $alias")
       promise.resolve(false)
       return
@@ -442,8 +441,7 @@ class KeychainModule(reactContext: ReactApplicationContext) :
   @ReactMethod
   override fun hasGenericPasswordForOptions(options: ReadableMap?, promise: Promise) {
     val service = getServiceOrDefault(options)
-    val resultSet = prefsStorage.getEncryptedEntry(service)
-    if (resultSet == null) {
+    if (prefsStorage.getKeyReference(service) == null) {
       Log.e(KEYCHAIN_MODULE, "No entry found for service: $service")
       promise.resolve(false)
       return

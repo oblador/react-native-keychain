@@ -15,8 +15,10 @@ import com.oblador.keychain.PrefsStorageBase.Companion.getKeyForCipherStorage
 import com.oblador.keychain.PrefsStorageBase.Companion.getKeyForPassword
 import com.oblador.keychain.PrefsStorageBase.Companion.getKeyForUsername
 import com.oblador.keychain.PrefsStorageBase.Companion.isKeyForCipherStorage
+import com.oblador.keychain.PrefsStorageBase.KeyReference
 import com.oblador.keychain.PrefsStorageBase.ResultSet
 import com.oblador.keychain.cipherStorage.CipherStorage
+import com.oblador.keychain.exceptions.KeyStoreAccessException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -38,19 +40,39 @@ class DataStorePrefsStorage(
     return listOf(SharedPreferencesMigration(context, KEYCHAIN_DATA))
   }
 
+  private fun Preferences.keyReference(service: String): KeyReference? {
+    val cipher = this[stringPreferencesKey(getKeyForCipherStorage(service))] ?: return null
+    return KeyReference(
+      cipher.substringBefore(':'),
+      // Early builds of this change stored the alias in a separate preference.
+      if (':' in cipher) cipher.substringAfter(':') else this[stringPreferencesKey("$service:keyAlias")],
+    )
+  }
+
+  override fun getKeyReference(service: String): KeyReference? {
+    val snapshot = prefsData
+    // A partial record is insufficient to establish ownership of a Keystore alias.
+    if (!snapshot.contains(stringPreferencesKey(getKeyForUsername(service))) ||
+      !snapshot.contains(stringPreferencesKey(getKeyForPassword(service)))) return null
+    return snapshot.keyReference(service)
+  }
+
   override fun getEncryptedEntry(service: String): ResultSet? {
     val snapshot = prefsData
     val username = snapshot[stringPreferencesKey(getKeyForUsername(service))] ?: return null
     val password = snapshot[stringPreferencesKey(getKeyForPassword(service))] ?: return null
-    val cipher = snapshot[stringPreferencesKey(getKeyForCipherStorage(service))] ?: return null
-    return ResultSet(
-      cipher.substringBefore(':'),
-      Base64.decode(username, Base64.DEFAULT),
-      Base64.decode(password, Base64.DEFAULT),
-      snapshot[intPreferencesKey("$service:a")],
-      // Early builds of this change stored the alias in a separate preference.
-      if (':' in cipher) cipher.substringAfter(':') else snapshot[stringPreferencesKey("$service:keyAlias")],
-    )
+    val key = snapshot.keyReference(service) ?: return null
+    return try {
+      ResultSet(
+        key.cipherStorageName,
+        Base64.decode(username, Base64.DEFAULT),
+        Base64.decode(password, Base64.DEFAULT),
+        snapshot[intPreferencesKey("$service:a")],
+        key.keyAlias,
+      )
+    } catch (e: IllegalArgumentException) {
+      throw KeyStoreAccessException("Invalid Base64 in the stored credential", e)
+    }
   }
 
   override fun getAllServices(): Set<String> = CredentialMetadata.services(prefsData)

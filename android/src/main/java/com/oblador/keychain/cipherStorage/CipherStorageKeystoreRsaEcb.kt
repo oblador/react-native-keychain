@@ -28,7 +28,7 @@ import java.security.spec.X509EncodedKeySpec
 import javax.crypto.NoSuchPaddingException
 
 
-class CipherStorageKeystoreRsaEcb(reactContext: ReactApplicationContext) :
+open class CipherStorageKeystoreRsaEcb(reactContext: ReactApplicationContext) :
     CipherStorageBase(reactContext) {
 
     companion object {
@@ -63,6 +63,15 @@ class CipherStorageKeystoreRsaEcb(reactContext: ReactApplicationContext) :
         try {
             getOrCreateKey(keyForWrite, safeAlias, level)
             val result = innerEncryptedCredentials(safeAlias, password, username)
+            // Public-key encryption can still succeed after Android invalidates the private key.
+            // Exercise the read path before committing an overwrite under an existing keypair.
+            if (keyForWrite.existing != null) {
+                try {
+                    decryptBytes(keyForWrite.existing, result.username)
+                } catch (_: UserNotAuthenticatedException) {
+                    // A valid key outside its authentication window still supports a prompt-free save.
+                }
+            }
             handler.onEncrypt(result, null)
         } catch (fail: Throwable) {
             when (fail) {
