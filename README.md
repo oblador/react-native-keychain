@@ -7,6 +7,8 @@
 
 This library provides access to the Keychain (iOS) and Keystore (Android) for securely storing credentials like passwords, tokens, or other sensitive information in React Native apps.
 
+For secure credential storage in NitroUI apps, see [nitro-keychain](https://github.com/DorianMazur/nitro-keychain).
+
 - [Installation](#installation)
 - [Example app](#example-app)
 - [Documentation](#documentation)
