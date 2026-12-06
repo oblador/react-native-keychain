@@ -32,7 +32,6 @@
   --vp-c-warning-soft: #211b12;
   --vp-nav-bg-color: #000000;
   --vp-sidebar-bg-color: #000000;
-  --vp-sidebar-width: 256px;
   --vp-code-block-bg: #111111;
   --vp-code-tab-bg: #111111;
   --vp-code-tab-active-text-color: #ffffff;
@@ -60,20 +59,7 @@ body {
   outline-offset: 4px;
 }
 .VPNavBarTitle .title {
-  font-size: 20px;
   letter-spacing: -0.5px;
-}
-.VPNavBarTitle .logo {
-  width: 28px;
-  height: 32px;
-  margin-right: 12px;
-}
-.VPNavBarTitle .title::after {
-  content: 'React Native';
-  color: var(--vp-c-text-3);
-  font-size: 12px;
-  letter-spacing: 0;
-  margin-left: 12px;
 }
 .VPNavBar .content-body {
   background: var(--vp-c-bg) !important;
@@ -205,14 +191,17 @@ body {
   box-shadow: none; /* taste-skill-ignore: removes the default theme shadow. */
 }
 @media (min-width: 960px) {
+  .VPNavBarTitle.has-sidebar .title {
+    border-bottom: 0;
+  }
+  .VPNavBar.has-sidebar .divider {
+    background-color: var(--vp-c-gutter);
+  }
   .VPDoc {
     padding-top: 48px !important;
   }
 }
 @media (max-width: 639px) {
-  .VPNavBarTitle .title::after {
-    display: none;
-  }
   .vp-doc h1 {
     font-size: 28px;
   }
