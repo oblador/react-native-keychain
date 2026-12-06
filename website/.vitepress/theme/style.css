@@ -32,7 +32,6 @@
   --vp-c-warning-soft: #211b12;
   --vp-nav-bg-color: #000000;
   --vp-sidebar-bg-color: #000000;
-  --vp-sidebar-width: 256px;
   --vp-code-block-bg: #111111;
   --vp-code-tab-bg: #111111;
   --vp-code-tab-active-text-color: #ffffff;
@@ -205,6 +204,12 @@ body {
   box-shadow: none; /* taste-skill-ignore: removes the default theme shadow. */
 }
 @media (min-width: 960px) {
+  .VPNavBarTitle.has-sidebar .title {
+    border-bottom: 0;
+  }
+  .VPNavBar.has-sidebar .divider {
+    background-color: var(--vp-c-gutter);
+  }
   .VPDoc {
     padding-top: 48px !important;
   }
