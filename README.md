@@ -1,6 +1,6 @@
 <h1 align="center"><img
     src="website/docs/public/key.svg"
-    align="middle" width="36" height="40" alt=""
+    align="absmiddle" width="36" height="40" alt=""
   /> react-native-keychain</h1>
 
 [![Tests](https://github.com/oblador/react-native-keychain/actions/workflows/e2e_tests.yaml/badge.svg)](https://github.com/oblador/react-native-keychain/actions/workflows/e2e_tests.yaml) [![npm](https://img.shields.io/npm/v/react-native-keychain.svg)](https://npmjs.com/package/react-native-keychain) [![npm](https://img.shields.io/npm/dm/react-native-keychain.svg)](https://npmjs.com/package/react-native-keychain)
