@@ -59,20 +59,7 @@ body {
   outline-offset: 4px;
 }
 .VPNavBarTitle .title {
-  font-size: 20px;
   letter-spacing: -0.5px;
-}
-.VPNavBarTitle .logo {
-  width: 28px;
-  height: 32px;
-  margin-right: 12px;
-}
-.VPNavBarTitle .title::after {
-  content: 'React Native';
-  color: var(--vp-c-text-3);
-  font-size: 12px;
-  letter-spacing: 0;
-  margin-left: 12px;
 }
 .VPNavBar .content-body {
   background: var(--vp-c-bg) !important;
@@ -215,9 +202,6 @@ body {
   }
 }
 @media (max-width: 639px) {
-  .VPNavBarTitle .title::after {
-    display: none;
-  }
   .vp-doc h1 {
     font-size: 28px;
   }

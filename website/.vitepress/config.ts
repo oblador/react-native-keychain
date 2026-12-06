@@ -60,7 +60,7 @@ export default defineConfig({
       linkLabel: 'Back to documentation',
     },
     logo: { src: '/key.svg', alt: '' },
-    siteTitle: 'Keychain',
+    siteTitle: 'react-native-keychain',
     nav: [
       { text: 'Guide', link: '/', activeMatch: '^/(?!api/)' },
       { text: 'API reference', link: '/api/index', activeMatch: '^/api/' },
