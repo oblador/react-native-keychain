@@ -5,11 +5,13 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyInfo
 import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.util.Base64
+import androidx.datastore.preferences.preferencesDataStoreFile
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.facebook.react.bridge.*
 import com.facebook.react.soloader.OpenSourceMergedSoMapping
 import com.facebook.soloader.SoLoader
+import com.oblador.keychain.cipherStorage.CipherStorage.EncryptionResult
 import com.oblador.keychain.cipherStorage.CipherStorageKeystoreAesGcm
 import com.oblador.keychain.cipherStorage.CipherStorageKeystoreRsaEcb
 import com.oblador.keychain.exceptions.KeyStoreAccessException
@@ -19,6 +21,8 @@ import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.File
+import java.io.IOException
 import java.security.Key
 import java.security.KeyStore
 import java.security.ProviderException
@@ -176,7 +180,7 @@ class KeychainModuleTest {
     assertEquals("new sign-in", (call { module.getGenericPasswordForOptions(options(), it) } as ReadableMap).getString("password"))
   }
 
-  @Test fun explicitOverwriteRecoversAnUnreadableKeyOnlyAfterTheReplacementSucceeds() {
+  @Test fun explicitOverwriteReplacesOnlyAPermanentlyInvalidatedKeyAfterLookupFailure() {
     val options = options().apply { putString("storage", "KeystoreAESGCM_NoAuth") }
     val healthy = CipherStorageKeystoreAesGcm(NativeTestContext(context), false)
     val before = healthy.getAllKeys()
@@ -204,17 +208,24 @@ class KeychainModuleTest {
       module.addCipherStorageToMap(healthy)
       assertEquals("original", (call { module.getGenericPasswordForOptions(options, it) } as ReadableMap).getString("password"))
 
-      providerUnavailable = false // The old alias remains unreadable.
+      providerUnavailable = false // Only lookup of the original alias still fails.
       module.addCipherStorageToMap(faulty)
+      if (invalidation == null) {
+        assertEquals(Rejected("E_STORAGE_ACCESS_ERROR"), call {
+          module.setGenericPasswordForOptions(options, "user", "discarded", it)
+        })
+        module.addCipherStorageToMap(healthy)
+        assertEquals("original", (call { module.getGenericPasswordForOptions(options, it) } as ReadableMap).getString("password"))
+      }
       assertTrue(call { module.setGenericPasswordForOptions(options, "user", "new sign-in", it) } is ReadableMap)
       assertEquals("new sign-in", (call { module.getGenericPasswordForOptions(options, it) } as ReadableMap).getString("password"))
-      assertFalse(service in healthy.getAllKeys())
+      assertEquals(invalidation == null, service in healthy.getAllKeys())
       assertEquals(true, call { module.resetGenericPasswordForOptions(options, it) })
       assertEquals(before, healthy.getAllKeys())
     }
   }
 
-  @Test fun overwriteCanRecoverWhenOnlyTheOldKeysMetadataIsUnavailable() {
+  @Test fun overwritePreservesTheOriginalKeyWhenInspectionFails() {
     val options = options().apply {
       putString("storage", "KeystoreAESGCM_NoAuth")
       putString("securityLevel", "SECURE_SOFTWARE")
@@ -228,9 +239,148 @@ class KeychainModuleTest {
       }
     }
     module.addCipherStorageToMap(faulty)
-    assertTrue(call { module.setGenericPasswordForOptions(options, "user", "recovered", it) } is ReadableMap)
-    assertEquals("recovered", (call { module.getGenericPasswordForOptions(options, it) } as ReadableMap).getString("password"))
-    assertFalse(service in faulty.getAllKeys())
+    assertEquals(Rejected("E_STORAGE_ACCESS_ERROR"), call {
+      module.setGenericPasswordForOptions(options, "user", "discarded", it)
+    })
+    module.addCipherStorageToMap(CipherStorageKeystoreAesGcm(NativeTestContext(context), false))
+    assertEquals("original", (call { module.getGenericPasswordForOptions(options, it) } as ReadableMap).getString("password"))
+    assertTrue(service in faulty.getAllKeys())
+  }
+
+  @Test fun cipherFailureAfterSuccessfulKeyInspectionPreservesTheCredential() {
+    val options = options().apply { putString("storage", "KeystoreAESGCM_NoAuth") }
+    assertTrue(call { module.setGenericPasswordForOptions(options, "user", "original", it) } is ReadableMap)
+    val cipher = object : CipherStorageKeystoreAesGcm(NativeTestContext(context), false) {
+      override fun decryptBytes(key: Key, bytes: ByteArray): String =
+        throw ProviderException("Cipher unavailable")
+
+      override fun encryptString(key: Key, value: String): ByteArray =
+        throw ProviderException("Cipher unavailable")
+    }
+    module.addCipherStorageToMap(cipher)
+    val before = cipher.getAllKeys()
+    assertTrue(call { module.getGenericPasswordForOptions(options, it) } is Rejected)
+    assertTrue(call { module.setGenericPasswordForOptions(options, "user", "discarded", it) } is Rejected)
+    assertEquals(before, cipher.getAllKeys())
+    module.addCipherStorageToMap(CipherStorageKeystoreAesGcm(NativeTestContext(context), false))
+    assertEquals("original", (call { module.getGenericPasswordForOptions(options, it) } as ReadableMap).getString("password"))
+  }
+
+  @Test fun existenceChecksRejectUnreadableStorage() {
+    val file = context.preferencesDataStoreFile("RN_KEYCHAIN")
+    file.parentFile!!.mkdirs()
+    file.writeBytes(byteArrayOf(0))
+    assertEquals(Rejected("E_STORAGE_ACCESS_ERROR"), call { module.hasGenericPasswordForOptions(options(), it) })
+    assertEquals(Rejected("E_STORAGE_ACCESS_ERROR"), call { module.hasInternetCredentialsForOptions(options(), it) })
+  }
+
+  @Test fun failedRenameDiscardsTheUncommittedKeyAndDoesNotExposeCachedCredentials() {
+    assertEquals(false, call { module.hasGenericPasswordForOptions(options(), it) })
+    val file = context.preferencesDataStoreFile("RN_KEYCHAIN")
+    val scratch = File("$file.tmp")
+    val parent = file.parentFile!!
+    parent.mkdirs()
+    // Let DataStore write its temporary file, but prevent its final rename.
+    assertTrue(scratch.createNewFile())
+    assertTrue(parent.setWritable(false, false))
+    try {
+      assertEquals(Rejected("E_STORAGE_ACCESS_ERROR"), call {
+        module.setGenericPasswordForOptions(options(), "user", "saved", it)
+      })
+    } finally {
+      parent.setWritable(true)
+      scratch.delete()
+    }
+    assertEquals(false, call { module.getGenericPasswordForOptions(options(), it) })
+    assertFalse(KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.containsAlias(service))
+    assertEquals(true, call { module.resetGenericPasswordForOptions(options(), it) })
+    assertEquals(false, call { module.hasGenericPasswordForOptions(options(), it) })
+  }
+
+  @Test fun ioExceptionAfterCommitPreservesBothFirstAndReplacementKeys() {
+    module.invalidate()
+    module = KeychainModule(NativeTestContext(context)) { scope ->
+      val storage = DataStorePrefsStorage(context, scope)
+      object : PrefsStorageBase by storage {
+        override fun storeEncryptedEntry(
+          service: String, encryptionResult: EncryptionResult, authenticators: Int?,
+          credentialKind: String?, keyAlias: String?,
+        ): PrefsStorageBase.KeyCleanup? {
+          storage.storeEncryptedEntry(service, encryptionResult, authenticators, credentialKind, keyAlias)
+          throw IOException("Injected after DataStore committed")
+        }
+      }
+    }
+    for (cipher in listOf("KeystoreAESGCM_NoAuth", "KeystoreAESCBC")) {
+      val options = options().apply { putString("storage", cipher) }
+      assertEquals(Rejected("E_STORAGE_ACCESS_ERROR"), call {
+        module.setGenericPasswordForOptions(options, "user", "saved", it)
+      })
+      val read = call { module.getGenericPasswordForOptions(options, it) } as ReadableMap
+      assertEquals(cipher, read.getString("storage"))
+      assertEquals("saved", read.getString("password"))
+    }
+  }
+
+  @Test fun failedKeyCleanupIsRetriedAfterReopeningWithoutLosingTheReplacement() {
+    val cipher = object : CipherStorageKeystoreAesGcm(NativeTestContext(context), false) {
+      override fun removeKey(alias: String, retiredAt: Long?) = throw KeyStoreAccessException("Keystore unavailable")
+    }
+    module.addCipherStorageToMap(cipher)
+    val initial = options().apply { putString("storage", cipher.getCipherStorageName()) }
+    assertTrue(call { module.setGenericPasswordForOptions(initial, "user", "old", it) } is ReadableMap)
+    val options = options().apply { putString("storage", "KeystoreAESCBC") }
+    val replacement = call { module.setGenericPasswordForOptions(options, "user", "new", it) } as ReadableMap
+    assertEquals("KeystoreAESCBC", replacement.getString("storage"))
+    assertTrue(service in cipher.getAllKeys())
+    module.invalidate()
+    module = KeychainModule(NativeTestContext(context))
+    assertEquals("new", (call { module.getGenericPasswordForOptions(options, it) } as ReadableMap).getString("password"))
+    assertTrue(call { module.setGenericPasswordForOptions(options, "user", "updated", it) } is ReadableMap)
+    assertFalse(service in cipher.getAllKeys())
+    assertEquals("updated", (call { module.getGenericPasswordForOptions(options, it) } as ReadableMap).getString("password"))
+  }
+
+  @Test fun resetOfPartialRecordOnlyRemovesAnExplicitReplacementKey() {
+    val cipher = CipherStorageKeystoreAesGcm(NativeTestContext(context), false)
+    val rotated = "RNKeychain-replacement-${UUID.randomUUID()}"
+    val unrelated = "RNKeychain-replacement-${UUID.randomUUID()}"
+    try {
+      for (alias in listOf(service, rotated, unrelated)) {
+        cipher.generateKeyAndStoreUnderAlias(alias, SecurityLevel.ANY)
+      }
+      assertTrue(context.getSharedPreferences("RN_KEYCHAIN", Context.MODE_PRIVATE).edit()
+        .putString("$service:c", "${cipher.getCipherStorageName()}:$rotated")
+        .putString("$service:u", "AQ==")
+        .commit())
+      assertEquals(false, call { module.hasGenericPasswordForOptions(options(), it) })
+      assertEquals(true, call { module.resetGenericPasswordForOptions(options(), it) })
+      assertTrue(service in cipher.getAllKeys())
+      assertTrue(unrelated in cipher.getAllKeys())
+      assertFalse(rotated in cipher.getAllKeys())
+    } finally {
+      cipher.removeKey(rotated)
+      cipher.removeKey(unrelated)
+    }
+  }
+
+  @Test fun cleanupRetryLeavesAReusedAliasAlone() {
+    val cipher = object : CipherStorageKeystoreAesGcm(NativeTestContext(context), false) {
+      override fun removeKey(alias: String, retiredAt: Long?) {
+        super.removeKey(alias, retiredAt)
+        throw KeyStoreAccessException("Could not confirm deletion")
+      }
+    }
+    module.addCipherStorageToMap(cipher)
+    val options = options().apply { putString("storage", cipher.getCipherStorageName()) }
+    assertTrue(call { module.setGenericPasswordForOptions(options, "user", "old", it) } is ReadableMap)
+    assertEquals(true, call { module.resetGenericPasswordForOptions(options, it) })
+    assertFalse(service in cipher.getAllKeys())
+    val other = CipherStorageKeystoreAesGcm(NativeTestContext(context), false)
+    other.generateKeyAndStoreUnderAlias(service, SecurityLevel.ANY)
+    module.addCipherStorageToMap(other)
+    assertEquals(true, call { module.resetGenericPasswordForOptions(options, it) })
+    assertTrue(service in other.getAllKeys())
   }
 
   @Test fun rsaOverwriteReplacesAPairWhosePublicKeyStillEncryptsAfterPrivateKeyInvalidation() {

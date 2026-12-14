@@ -7,6 +7,12 @@ import com.oblador.keychain.cipherStorage.CipherStorage.EncryptionResult
 interface PrefsStorageBase {
   data class KeyReference(@param:KnownCiphers val cipherStorageName: String, val keyAlias: String?)
 
+  /** The empty alias denotes the original cipher's default key. */
+  data class RetiredKey(@param:KnownCiphers val cipherStorageName: String, val alias: String, val retiredAt: Long)
+
+  /** Pending deletions and live references from the same committed transaction. */
+  class KeyCleanup(val pending: Set<RetiredKey>, val references: Map<String, KeyReference>)
+
   class ResultSet(
     @JvmField @field:KnownCiphers @param:KnownCiphers val cipherStorageName: String,
     usernameBytes: ByteArray?,
@@ -23,7 +29,9 @@ interface PrefsStorageBase {
 
   fun getInternetServers(includeLegacy: Boolean): Set<String>
 
-  fun removeEntry(service: String)
+  fun forgetRetiredKeys(keys: Set<RetiredKey>)
+
+  fun removeEntry(service: String): KeyCleanup?
 
   fun storeEncryptedEntry(
     service: String,
@@ -31,7 +39,7 @@ interface PrefsStorageBase {
     authenticators: Int? = null,
     credentialKind: String? = null,
     keyAlias: String? = null,
-  )
+  ): KeyCleanup?
 
   /**
    * List all types of cipher which are involved in en/decryption of the data stored herein.

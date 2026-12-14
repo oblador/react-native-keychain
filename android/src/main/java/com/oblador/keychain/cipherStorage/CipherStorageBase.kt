@@ -16,6 +16,7 @@ import com.oblador.keychain.cipherStorage.CipherStorageBase.DecryptBytesHandler
 import com.oblador.keychain.cipherStorage.CipherStorageBase.EncryptStringHandler
 import com.oblador.keychain.exceptions.KeychainException
 import com.oblador.keychain.exceptions.KeyStoreAccessException
+import com.oblador.keychain.exceptions.isPermanentlyInvalidated
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.IOException
@@ -108,16 +109,25 @@ abstract class CipherStorageBase(protected val applicationContext: Context) : Ci
   }
 
   /** Remove key with provided name from security storage. */
-  override fun removeKey(alias: String) {
+  override fun removeKey(alias: String, retiredAt: Long?) {
     val safeAlias = getDefaultAliasIfEmpty(alias, getDefaultAliasServiceName())
     val ks = getKeyStoreAndLoad()
 
     try {
-      if (ks.containsAlias(safeAlias)) {
-        ks.deleteEntry(safeAlias)
+      if (retiredAt != null) {
+        // A previous attempt may have deleted the key before cleanup was acknowledged.
+        val created = ks.getCreationDate(safeAlias)
+        if (created == null) {
+          // Android can also return null for a provider error. Confirm absence before
+          // acknowledging cleanup, and retry later if the key's age is uncertain.
+          if (lookupKey(safeAlias) == null) return
+          throw KeyStoreAccessException("Could not verify the retired key's creation date")
+        }
+        if (created.time > retiredAt) return
       }
-    } catch (ignored: GeneralSecurityException) {
-      /* only one exception can be raised by code: 'KeyStore is not loaded' */
+      ks.deleteEntry(safeAlias)
+    } catch (e: KeyStoreException) {
+      throw KeyStoreAccessException("Could not remove the Keystore key", e)
     }
   }
 
@@ -202,10 +212,12 @@ abstract class CipherStorageBase(protected val applicationContext: Context) : Ci
         val key = lookupKey(safeAlias)
         if (key == null && previousCipher == null) return KeyForWrite(alias)
         if (key != null && previousCipher != null && matchesWriteOptions(key, level)) return KeyForWrite(alias, key)
-      } catch (_: GeneralSecurityException) {
-        // An explicit save can stage a new key even when Android cannot classify the old one.
-      } catch (_: ProviderException) {
-        // Some Keystore providers report the same lookup or metadata failure at runtime.
+      } catch (e: Exception) {
+        if (e !is GeneralSecurityException && e !is ProviderException) throw e
+        // A provider or metadata failure alone does not establish that the key is unusable.
+        if (!e.isPermanentlyInvalidated()) {
+          throw KeyStoreAccessException("Could not check the existing Keystore key", e)
+        }
       }
     }
     // A different cipher, a missing or unsuitable saved key, or an alias owned by
