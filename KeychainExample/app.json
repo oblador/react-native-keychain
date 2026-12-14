@@ -19,7 +19,13 @@
     "package": "keychain.example"
   },
   "ios": {
-    "bundleIdentifier": "keychain.example"
+    "bundleIdentifier": "keychain.example",
+    "codeSignEntitlements": {
+      "keychain-access-groups": [
+        "$(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)",
+        "$(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER).shared"
+      ]
+    }
   },
   "singleApp": "keychain"
 }

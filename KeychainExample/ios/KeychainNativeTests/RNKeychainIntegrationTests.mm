@@ -52,11 +52,15 @@ typedef void (^KeychainCall)(RCTPromiseResolveBlock, RCTPromiseRejectBlock);
 }
 
 - (id)save:(BOOL)internet options:(NSDictionary *)extra username:(NSString *)username {
+  return [self save:internet options:extra username:username error:nil];
+}
+
+- (id)save:(BOOL)internet options:(NSDictionary *)extra username:(NSString *)username error:(NSString **)error {
   NSDictionary *options = [self options:extra];
   return [self invoke:^(RCTPromiseResolveBlock resolve, RCTPromiseRejectBlock reject) {
     if (internet) [self.manager setInternetCredentialsForServer:self.identifier username:username password:@"password 🔑" options:options resolve:resolve reject:reject];
     else [self.manager setGenericPasswordForOptions:options username:username password:@"password 🔑" resolve:resolve reject:reject];
-  } error:nil];
+  } error:error];
 }
 
 - (id)read:(BOOL)internet options:(NSDictionary *)extra {
@@ -83,14 +87,36 @@ typedef void (^KeychainCall)(RCTPromiseResolveBlock, RCTPromiseRejectBlock);
   } error:nil];
 }
 
+- (NSDictionary *)itemIdentity:(BOOL)internet {
+  return internet ? @{(__bridge id)kSecClass: (__bridge id)kSecClassInternetPassword,
+                      (__bridge id)kSecAttrServer: self.identifier}
+                  : @{(__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
+                      (__bridge id)kSecAttrService: self.identifier};
+}
+
+- (NSDictionary *)item:(NSDictionary *)identity {
+  NSMutableDictionary *query = [identity mutableCopy];
+  query[(__bridge id)kSecReturnAttributes] = @YES;
+  query[(__bridge id)kSecReturnPersistentRef] = @YES;
+  query[(__bridge id)kSecReturnData] = @YES;
+  CFTypeRef result = NULL;
+  XCTAssertEqual(SecItemCopyMatching((__bridge CFDictionaryRef)query, &result), errSecSuccess);
+  return CFBridgingRelease(result);
+}
+
 - (void)testRoundTripOverwriteAndClassIsolation {
   for (NSNumber *kind in @[@NO, @YES]) {
     BOOL internet = kind.boolValue;
     XCTAssertEqualObjects([self read:internet options:@{}], @NO);
     XCTAssertEqualObjects([self has:internet options:@{}], @NO);
     [self save:internet options:@{} username:@"original"];
+    id originalRef = [self item:[self itemIdentity:internet]][(__bridge id)kSecValuePersistentRef];
+    XCTAssertNotNil(originalRef);
     XCTAssertEqualObjects([self has:internet options:@{}], @YES);
-    [self save:internet options:@{} username:@"replacement"];
+    [self save:internet options:@{@"accessible": @"AccessibleWhenUnlocked"} username:@"replacement"];
+    NSDictionary *updated = [self item:[self itemIdentity:internet]];
+    XCTAssertEqualObjects(updated[(__bridge id)kSecValuePersistentRef], originalRef);
+    XCTAssertEqualObjects(updated[(__bridge id)kSecAttrAccessible], (__bridge id)kSecAttrAccessibleWhenUnlocked);
   }
   // A fresh module instance must read OS-persisted records in both Keychain classes.
   self.manager = [RNKeychainManager new];
@@ -106,6 +132,71 @@ typedef void (^KeychainCall)(RCTPromiseResolveBlock, RCTPromiseRejectBlock);
   [self reset:YES options:@{}];
   [self reset:YES options:@{}];
   XCTAssertEqualObjects([self has:YES options:@{}], @NO);
+}
+
+- (void)testAmbiguousOverwritePreservesBothAccounts {
+  for (NSNumber *kind in @[@NO, @YES]) {
+    NSMutableDictionary *identity = [[self itemIdentity:kind.boolValue] mutableCopy];
+    for (NSString *account in @[@"first", @"second"]) {
+      NSMutableDictionary *seed = [identity mutableCopy];
+      seed[(__bridge id)kSecAttrAccount] = account;
+      seed[(__bridge id)kSecValueData] = [account dataUsingEncoding:NSUTF8StringEncoding];
+      XCTAssertEqual(SecItemAdd((__bridge CFDictionaryRef)seed, NULL), errSecSuccess);
+    }
+    NSString *error;
+    XCTAssertNil([self save:kind.boolValue options:@{} username:@"replacement" error:&error]);
+    XCTAssertNotNil(error);
+    for (NSString *account in @[@"first", @"second"]) {
+      identity[(__bridge id)kSecAttrAccount] = account;
+      XCTAssertEqualObjects([self item:identity][(__bridge id)kSecValueData], [account dataUsingEncoding:NSUTF8StringEncoding]);
+    }
+  }
+}
+
+- (void)testDefaultAndExplicitAccessGroupWritesAreIsolated {
+  for (NSNumber *kind in @[@NO, @YES]) {
+    BOOL internet = kind.boolValue;
+    [self save:internet options:@{} username:@"original"];
+    NSString *group = [self item:[self itemIdentity:internet]][(__bridge id)kSecAttrAccessGroup];
+    XCTAssertNotNil(group);
+    NSDictionary *local = @{@"accessGroup": group};
+    NSDictionary *shared = @{@"accessGroup": [group stringByAppendingString:@".shared"]};
+    [self save:internet options:shared username:@"original"];
+    [self save:internet options:@{} username:@"local replacement"];
+    XCTAssertEqualObjects([self read:internet options:shared][@"username"], @"original");
+    [self save:internet options:shared username:@"shared replacement"];
+    XCTAssertEqualObjects([self read:internet options:@{}][@"username"], @"local replacement");
+    XCTAssertEqualObjects([self read:internet options:local][@"username"], @"local replacement");
+    XCTAssertEqualObjects([self read:internet options:shared][@"username"], @"shared replacement");
+  }
+}
+
+- (void)testInternetOverwriteLeavesOtherPrimaryKeysUntouched {
+  NSDictionary *qualifiers = @{
+    (__bridge id)kSecAttrPath: @"/login",
+    (__bridge id)kSecAttrPort: @443,
+    (__bridge id)kSecAttrProtocol: (__bridge id)kSecAttrProtocolHTTPS,
+    (__bridge id)kSecAttrAuthenticationType: (__bridge id)kSecAttrAuthenticationTypeHTTPBasic,
+    (__bridge id)kSecAttrSecurityDomain: @"realm",
+  };
+  for (id key in qualifiers) {
+    NSMutableDictionary *seed = [[self itemIdentity:YES] mutableCopy];
+    seed[key] = qualifiers[key];
+    seed[(__bridge id)kSecAttrAccount] = @"original";
+    seed[(__bridge id)kSecValueData] = [@"native" dataUsingEncoding:NSUTF8StringEncoding];
+    XCTAssertEqual(SecItemAdd((__bridge CFDictionaryRef)seed, NULL), errSecSuccess);
+  }
+  XCTAssertEqualObjects([self read:YES options:@{}][@"password"], @"native");
+  [self save:YES options:@{} username:@"original"];
+  [self save:YES options:@{} username:@"replacement"];
+  XCTAssertEqualObjects([self read:YES options:@{}][@"username"], @"replacement");
+  for (id key in qualifiers) {
+    NSMutableDictionary *identity = [[self itemIdentity:YES] mutableCopy];
+    identity[key] = qualifiers[key];
+    NSDictionary *item = [self item:identity];
+    XCTAssertEqualObjects(item[(__bridge id)kSecAttrAccount], @"original");
+    XCTAssertEqualObjects(item[(__bridge id)kSecValueData], [@"native" dataUsingEncoding:NSUTF8StringEncoding]);
+  }
 }
 
 - (void)testSynchronizationScopesSurviveOverwriteAndReset {
@@ -163,12 +254,8 @@ typedef void (^KeychainCall)(RCTPromiseResolveBlock, RCTPromiseRejectBlock);
   for (NSNumber *kind in @[@NO, @YES]) {
     BOOL internet = kind.boolValue;
     [self save:internet options:@{} username:@"untouched"];
-    NSDictionary *options = [self options:@{@"accessGroup": @"unentitled.keychain.test"}];
     NSString *error;
-    id value = [self invoke:^(RCTPromiseResolveBlock resolve, RCTPromiseRejectBlock reject) {
-      if (internet) [self.manager setInternetCredentialsForServer:self.identifier username:@"rejected" password:@"unused" options:options resolve:resolve reject:reject];
-      else [self.manager setGenericPasswordForOptions:options username:@"rejected" password:@"unused" resolve:resolve reject:reject];
-    } error:&error];
+    id value = [self save:internet options:@{@"accessGroup": @"unentitled.keychain.test"} username:@"rejected" error:&error];
     XCTAssertNil(value);
     XCTAssertEqualObjects(error, @"E_INVALID_PARAMETERS");
     XCTAssertEqualObjects([self read:internet options:@{}][@"username"], @"untouched");
@@ -178,6 +265,8 @@ typedef void (^KeychainCall)(RCTPromiseResolveBlock, RCTPromiseRejectBlock);
 - (void)testProtectedItemsStoreAccessControlAndAllowNoninteractiveExistenceChecks {
   for (NSNumber *kind in @[@NO, @YES]) {
     BOOL internet = kind.boolValue;
+    [self save:internet options:@{} username:@"initial"];
+    id originalRef = [self item:[self itemIdentity:internet]][(__bridge id)kSecValuePersistentRef];
     [self save:internet options:@{@"accessControl": @"BiometryCurrentSet"} username:@"protected"];
     XCTAssertEqualObjects([self has:internet options:@{}], @YES);
     if (internet) XCTAssertTrue([[self servers:@{}] containsObject:self.identifier]);
@@ -186,12 +275,14 @@ typedef void (^KeychainCall)(RCTPromiseResolveBlock, RCTPromiseRejectBlock);
       (internet ? (__bridge id)kSecAttrServer : (__bridge id)kSecAttrService): self.identifier,
       (__bridge id)kSecAttrSynchronizable: @NO,
       (__bridge id)kSecReturnAttributes: @YES,
+      (__bridge id)kSecReturnPersistentRef: @YES,
       (__bridge id)kSecUseAuthenticationUI: (__bridge id)kSecUseAuthenticationUIFail,
     };
     CFTypeRef result = NULL;
     XCTAssertEqual(SecItemCopyMatching((__bridge CFDictionaryRef)query, &result), errSecSuccess);
     NSDictionary *attributes = CFBridgingRelease(result);
     XCTAssertNotNil(attributes[(__bridge id)kSecAttrAccessControl]);
+    XCTAssertEqualObjects(attributes[(__bridge id)kSecValuePersistentRef], originalRef);
   }
 }
 @end

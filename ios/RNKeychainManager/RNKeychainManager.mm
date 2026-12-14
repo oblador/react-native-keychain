@@ -307,65 +307,166 @@ SecAccessControlCreateFlags accessControlValue(NSDictionary *options)
   return 0;
 }
 
-- (void)insertKeychainEntry:(NSDictionary *)attributes
-                withOptions:(NSDictionary * __nullable)options
+// Keychain fills in these primary-key defaults when an internet password is added.
+static NSDictionary *internetPasswordIdentity(NSString *server)
+{
+  return @{
+    (__bridge id)kSecClass: (__bridge id)kSecClassInternetPassword,
+    (__bridge id)kSecAttrServer: server,
+    (__bridge id)kSecAttrSecurityDomain: @"",
+    (__bridge id)kSecAttrProtocol: @0,
+    (__bridge id)kSecAttrAuthenticationType: @"",
+    (__bridge id)kSecAttrPort: @0,
+    (__bridge id)kSecAttrPath: @"",
+  };
+}
+
+static NSString *cachedDefaultAccessGroup;
+
+// An add without an access group uses the first group in the app's entitlements.
+// An update without one searches every group. Ask Keychain for the group it actually
+// assigns, once per process. Only cache a successful lookup (the device may be locked).
+static OSStatus defaultAccessGroup(NSString **group) API_AVAILABLE(macos(10.15))
+{
+  @synchronized (RNKeychainManager.class) {
+    if (!cachedDefaultAccessGroup) {
+      NSDictionary *probe = @{
+        (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
+        (__bridge id)kSecAttrService: @"com.oblador.react-native-keychain.access-group",
+        (__bridge id)kSecAttrAccount: NSUUID.UUID.UUIDString,
+        (__bridge id)kSecAttrAccessible: (__bridge id)kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+        (__bridge id)kSecUseDataProtectionKeychain: @YES,
+        (__bridge id)kSecReturnAttributes: @YES,
+        (__bridge id)kSecReturnPersistentRef: @YES,
+      };
+      CFTypeRef result = NULL;
+      OSStatus status = SecItemAdd((__bridge CFDictionaryRef)probe, &result);
+      if (status != errSecSuccess) return status;
+
+      NSDictionary *attributes = CFBridgingRelease(result);
+      NSDictionary *cleanup = @{
+        (__bridge id)kSecValuePersistentRef: attributes[(__bridge id)kSecValuePersistentRef],
+        (__bridge id)kSecUseDataProtectionKeychain: @YES,
+      };
+      status = SecItemDelete((__bridge CFDictionaryRef)cleanup);
+      if (status != errSecSuccess && status != errSecItemNotFound) return status;
+      cachedDefaultAccessGroup = attributes[(__bridge id)kSecAttrAccessGroup];
+      if (!cachedDefaultAccessGroup) return errSecMissingEntitlement;
+    }
+    *group = cachedDefaultAccessGroup;
+    return errSecSuccess;
+  }
+}
+
+// A setter can now leave other clients' items alongside ours. Prefer its exact
+// scope, then use the historical lookup for items stored only by a native client.
+static OSStatus copyCredential(NSDictionary *query, CFTypeRef *result)
+{
+  NSMutableDictionary *preferred = [query mutableCopy];
+  NSString *server = query[(__bridge id)kSecAttrServer];
+  if (server) [preferred addEntriesFromDictionary:internetPasswordIdentity(server)];
+
+  if (@available(macOS 10.15, *)) {
+    preferred[(__bridge id)kSecUseDataProtectionKeychain] = @YES;
+    if (!query[(__bridge id)kSecAttrAccessGroup]) {
+      NSString *group;
+      @synchronized (RNKeychainManager.class) {
+        group = cachedDefaultAccessGroup;
+      }
+      if (!group) {
+        // A cold read only needs to discover the default group when there are
+        // competing groups. Request metadata so this never reads their passwords.
+        NSMutableDictionary *metadata = [preferred mutableCopy];
+        [metadata removeObjectForKey:(__bridge id)kSecReturnData];
+        metadata[(__bridge id)kSecMatchLimit] = (__bridge id)kSecMatchLimitAll;
+        CFTypeRef matches = NULL;
+        OSStatus status = SecItemCopyMatching((__bridge CFDictionaryRef)metadata, &matches);
+        if (status == errSecItemNotFound) return SecItemCopyMatching((__bridge CFDictionaryRef)query, result);
+        if (status != errSecSuccess) return status;
+        NSArray *items = CFBridgingRelease(matches);
+        NSSet *groups = [NSSet setWithArray:[items valueForKey:(__bridge id)kSecAttrAccessGroup]];
+        if (groups.count > 1) {
+          status = defaultAccessGroup(&group);
+          if (status != errSecSuccess) return status;
+        }
+      }
+      if (group) preferred[(__bridge id)kSecAttrAccessGroup] = group;
+    }
+  }
+
+  OSStatus status = SecItemCopyMatching((__bridge CFDictionaryRef)preferred, result);
+  if (status == errSecItemNotFound && ![preferred isEqualToDictionary:query]) {
+    status = SecItemCopyMatching((__bridge CFDictionaryRef)query, result);
+  }
+  return status;
+}
+
+- (void)upsertKeychainEntry:(NSDictionary *)identity
+                   username:(NSString *)username
+                   password:(NSString *)password
+                    options:(NSDictionary *)options
                    resolver:(RCTPromiseResolveBlock)resolve
                    rejecter:(RCTPromiseRejectBlock)reject
 {
-  NSString *accessGroup = accessGroupValue(options);
+  NSMutableDictionary *changes = [@{
+    (__bridge id)kSecAttrAccount: username,
+    (__bridge id)kSecValueData: [password dataUsingEncoding:NSUTF8StringEncoding],
+  } mutableCopy];
   CFStringRef accessible = accessibleValue(options);
   SecAccessControlCreateFlags accessControl = accessControlValue(options);
-
-  NSMutableDictionary *mAttributes = attributes.mutableCopy;
-
-  if (@available(macOS 10.15, iOS 13.0, *)) {
-      mAttributes[(__bridge NSString *)kSecUseDataProtectionKeychain] = @(YES);
-  }
-
   if (accessControl) {
-    NSError *aerr = nil;
-    #if TARGET_OS_IOS || TARGET_OS_VISION
-    BOOL canAuthenticate = [[LAContext new] canEvaluatePolicy:LAPolicyDeviceOwnerAuthentication error:&aerr];
-    if (aerr || !canAuthenticate) {
-      NSError *authError = aerr ?: [NSError errorWithDomain:@"RNKeychainManager" code:-1 userInfo:@{NSLocalizedDescriptionKey: @"Authentication policy cannot be evaluated."}];
-
-      return rejectWithError(reject, authError);
+#if TARGET_OS_IOS || TARGET_OS_VISION
+    NSError *authError = nil;
+    if (![[LAContext new] canEvaluatePolicy:LAPolicyDeviceOwnerAuthentication error:&authError]) {
+      return rejectWithError(reject, authError ?: [NSError errorWithDomain:@"RNKeychainManager" code:-1 userInfo:@{NSLocalizedDescriptionKey: @"Authentication policy cannot be evaluated."}]);
     }
-    #endif
-
+#endif
     CFErrorRef error = NULL;
-    SecAccessControlRef sacRef = SecAccessControlCreateWithFlags(kCFAllocatorDefault,
-                                                                 accessible,
-                                                                 accessControl,
-                                                                 &error);
+    SecAccessControlRef control = SecAccessControlCreateWithFlags(NULL, accessible, accessControl, &error);
+    if (!control) return rejectWithError(reject, CFBridgingRelease(error));
+    changes[(__bridge id)kSecAttrAccessControl] = CFBridgingRelease(control);
+  } else {
+    changes[(__bridge id)kSecAttrAccessible] = (__bridge id)accessible;
+  }
 
-    if (error) {
-      NSError *nsError = (__bridge NSError *)error;
-      return rejectWithError(reject, nsError);
+  NSMutableDictionary *query = [identity mutableCopy];
+  query[(__bridge id)kSecAttrSynchronizable] = (__bridge id)cloudSyncValue(options);
+  NSString *group = accessGroupValue(options);
+  if (@available(macOS 10.15, *)) {
+    query[(__bridge id)kSecUseDataProtectionKeychain] = @YES;
+    if (!group) {
+      OSStatus status = defaultAccessGroup(&group);
+      if (status != errSecSuccess) {
+        return rejectWithError(reject, [NSError errorWithDomain:NSOSStatusErrorDomain code:status userInfo:nil]);
+      }
     }
-    mAttributes[(__bridge NSString *)kSecAttrAccessControl] = (__bridge id)sacRef;
-  } else {
-    mAttributes[(__bridge NSString *)kSecAttrAccessible] = (__bridge id)accessible;
   }
-
-  if (accessGroup != nil) {
-    mAttributes[(__bridge NSString *)kSecAttrAccessGroup] = accessGroup;
+  if (group) query[(__bridge id)kSecAttrAccessGroup] = group;
+#if !TARGET_OS_TV && !TARGET_OS_WATCH
+  NSString *prompt = authenticationPromptValue(options);
+  if (prompt.length) {
+    LAContext *context = [LAContext new];
+    context.localizedReason = prompt;
+    query[(__bridge id)kSecUseAuthenticationContext] = context;
   }
+#endif
 
-  attributes = [NSDictionary dictionaryWithDictionary:mAttributes];
-
-  OSStatus osStatus = SecItemAdd((__bridge CFDictionaryRef) attributes, NULL);
-
-  if (osStatus != noErr && osStatus != errSecItemNotFound) {
-    NSError *error = [NSError errorWithDomain:NSOSStatusErrorDomain code:osStatus userInfo:nil];
-    return rejectWithError(reject, error);
-  } else {
-    NSString *service = serviceValue(options);
-    return resolve(@{
-      @"service": service,
-      @"storage": @"keychain"
-    });
+  // Account is mutable: the API identifies a credential by its service or server.
+  OSStatus status = SecItemUpdate((__bridge CFDictionaryRef)query, (__bridge CFDictionaryRef)changes);
+  if (status == errSecItemNotFound) {
+    NSMutableDictionary *item = [query mutableCopy];
+    [item addEntriesFromDictionary:changes];
+    status = SecItemAdd((__bridge CFDictionaryRef)item, NULL);
+    if (status == errSecDuplicateItem) {
+      // A concurrent writer inserted this exact account after the update missed.
+      query[(__bridge id)kSecAttrAccount] = username;
+      status = SecItemUpdate((__bridge CFDictionaryRef)query, (__bridge CFDictionaryRef)changes);
+    }
   }
+  if (status != errSecSuccess) {
+    return rejectWithError(reject, [NSError errorWithDomain:NSOSStatusErrorDomain code:status userInfo:nil]);
+  }
+  return resolve(@{@"service": serviceValue(options), @"storage": @"keychain"});
 }
 
 - (void)hasCredentialsWithSecClass:(CFTypeRef)secClass
@@ -554,19 +655,11 @@ RCT_EXPORT_METHOD(setGenericPasswordForOptions:(NSDictionary *)options
                   resolve:(RCTPromiseResolveBlock)resolve
                   reject:(RCTPromiseRejectBlock)reject)
 {
-  NSString *service = serviceValue(options);
-  CFBooleanRef cloudSync = cloudSyncValue(options);
-  NSDictionary *attributes = attributes = @{
-    (__bridge NSString *)kSecClass: (__bridge id)(kSecClassGenericPassword),
-    (__bridge NSString *)kSecAttrService: service,
-    (__bridge NSString *)kSecAttrAccount: username,
-    (__bridge NSString *)kSecAttrSynchronizable: (__bridge id)(cloudSync),
-    (__bridge NSString *)kSecValueData: [password dataUsingEncoding:NSUTF8StringEncoding]
+  NSDictionary *identity = @{
+    (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
+    (__bridge id)kSecAttrService: serviceValue(options),
   };
-
-  [self deletePasswordsForOptions:options];
-
-  [self insertKeychainEntry:attributes withOptions:options resolver:resolve rejecter:reject];
+  [self upsertKeychainEntry:identity username:username password:password options:options resolver:resolve rejecter:reject];
 }
 
 RCT_EXPORT_METHOD(getGenericPasswordForOptions:(NSDictionary * __nullable)options
@@ -595,7 +688,7 @@ RCT_EXPORT_METHOD(getGenericPasswordForOptions:(NSDictionary * __nullable)option
   // Look up service in the keychain
   NSDictionary *found = nil;
   CFTypeRef foundTypeRef = NULL;
-  OSStatus osStatus = SecItemCopyMatching((__bridge CFDictionaryRef) query, (CFTypeRef*)&foundTypeRef);
+  OSStatus osStatus = copyCredential(query, &foundTypeRef);
 
   if (osStatus != noErr && osStatus != errSecItemNotFound) {
     NSError *error = [NSError errorWithDomain:NSOSStatusErrorDomain code:osStatus userInfo:nil];
@@ -647,18 +740,8 @@ RCT_EXPORT_METHOD(setInternetCredentialsForServer:(NSString *)server
                   resolve:(RCTPromiseResolveBlock)resolve
                   reject:(RCTPromiseRejectBlock)reject)
 {
-  [self deleteCredentialsForServer:server withOptions: options];
-  CFBooleanRef cloudSync = cloudSyncValue(options);
-
-  NSDictionary *attributes = @{
-    (__bridge NSString *)kSecClass: (__bridge id)(kSecClassInternetPassword),
-    (__bridge NSString *)kSecAttrServer: server,
-    (__bridge NSString *)kSecAttrAccount: username,
-    (__bridge NSString *)kSecValueData: [password dataUsingEncoding:NSUTF8StringEncoding],
-    (__bridge NSString *)kSecAttrSynchronizable: (__bridge id)(cloudSync),
-  };
-
-  [self insertKeychainEntry:attributes withOptions:options resolver:resolve rejecter:reject];
+  NSDictionary *identity = internetPasswordIdentity(server);
+  [self upsertKeychainEntry:identity username:username password:password options:options resolver:resolve rejecter:reject];
 }
 
 RCT_EXPORT_METHOD(hasInternetCredentialsForOptions:(NSDictionary *)options
@@ -707,7 +790,7 @@ RCT_EXPORT_METHOD(getInternetCredentialsForServer:(NSString *)server
   // Look up server in the keychain
   NSDictionary *found = nil;
   CFTypeRef foundTypeRef = NULL;
-  OSStatus osStatus = SecItemCopyMatching((__bridge CFDictionaryRef) query, (CFTypeRef*)&foundTypeRef);
+  OSStatus osStatus = copyCredential(query, &foundTypeRef);
 
   if (osStatus != noErr && osStatus != errSecItemNotFound) {
     NSError *error = [NSError errorWithDomain:NSOSStatusErrorDomain code:osStatus userInfo:nil];

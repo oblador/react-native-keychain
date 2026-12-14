@@ -29,10 +29,14 @@ function credentials(value: unknown, label: string) {
 }
 
 const api = (kind: Kind, id: string) => ({
-  set: (options: Keychain.SetOptions = {}, user = username) =>
+  set: (
+    options: Keychain.SetOptions = {},
+    user = username,
+    secret = password
+  ) =>
     kind === 'generic'
-      ? Keychain.setGenericPassword(user, password, { ...options, service: id })
-      : Keychain.setInternetCredentials(id, user, password, options),
+      ? Keychain.setGenericPassword(user, secret, { ...options, service: id })
+      : Keychain.setInternetCredentials(id, user, secret, options),
   get: (options: Keychain.GetOptions = {}) =>
     kind === 'generic'
       ? Keychain.getGenericPassword({ ...options, service: id })
@@ -70,6 +74,12 @@ async function contract() {
     );
     credentials(await store.get(), kind);
     check(await store.has(), `${kind}: has after save`);
+    await store.set({}, username, 'rotated password');
+    const rotated = await store.get();
+    check(
+      rotated && rotated.password === 'rotated password',
+      `${kind}: password overwrite`
+    );
     await store.set({}, 'replacement');
     const replaced = await store.get();
     check(
