@@ -11,8 +11,9 @@ const excludedTag = configuration.startsWith('ios.')
 module.exports = {
   rootDir: '..',
   testMatch: ['<rootDir>/e2e/**/*.spec.js'],
-  // Individual native result waits are bounded; allow room for startup and restart on CI.
-  testTimeout: 90000,
+  // On hosted iOS simulators a cold launch alone can take over a minute.
+  testTimeout:
+    process.env.CI && configuration.startsWith('ios.') ? 180000 : 90000,
   testNamePattern: excludedTag ? `^(?!.*${excludedTag})` : undefined,
   maxWorkers: 1,
   globalSetup: 'detox/runners/jest/globalSetup',
