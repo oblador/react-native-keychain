@@ -5,6 +5,7 @@ import android.util.Base64
 import androidx.datastore.core.DataMigration
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.SharedPreferencesMigration
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.edit
@@ -22,6 +23,7 @@ import com.oblador.keychain.exceptions.KeyStoreAccessException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import java.io.IOException
 
 class DataStorePrefsStorage(
   reactContext: Context,
@@ -34,7 +36,17 @@ class DataStorePrefsStorage(
     scope = coroutineScope,
   )
   private val prefs: DataStore<Preferences> = reactContext.prefs
-  private val prefsData: Preferences get() = callSuspendable { prefs.data.first() }
+  private var verifyCache = false
+
+  private val prefsData: Preferences get() = callSuspendable {
+    val cached = prefs.data.first()
+    if (!verifyCache) return@callSuspendable cached
+    // DataStore 1.2.1 can publish an edit to the cache before the final file rename.
+    // A no-op transaction reads the persisted snapshot even if that rename failed.
+    val persisted = prefs.updateData { it }
+    verifyCache = cached != persisted
+    persisted
+  }
 
   private fun sharedPreferencesMigration(context: Context): List<DataMigration<Preferences>> {
     return listOf(SharedPreferencesMigration(context, KEYCHAIN_DATA))
@@ -55,6 +67,15 @@ class DataStorePrefsStorage(
     if (!snapshot.contains(stringPreferencesKey(getKeyForUsername(service))) ||
       !snapshot.contains(stringPreferencesKey(getKeyForPassword(service)))) return null
     return snapshot.keyReference(service)
+  }
+
+  private fun editPreferences(edit: (MutablePreferences) -> Unit) {
+    try {
+      callSuspendable { prefs.edit { edit(it) } }
+    } catch (e: IOException) {
+      verifyCache = true
+      throw e
+    }
   }
 
   override fun getEncryptedEntry(service: String): ResultSet? {
@@ -84,15 +105,13 @@ class DataStorePrefsStorage(
     val keyForUsername = stringPreferencesKey(getKeyForUsername(service))
     val keyForPassword = stringPreferencesKey(getKeyForPassword(service))
     val keyForCipherStorage = stringPreferencesKey(getKeyForCipherStorage(service))
-    callSuspendable {
-      prefs.edit {
-        it.remove(keyForUsername)
-        it.remove(keyForPassword)
-        it.remove(keyForCipherStorage)
-        it.remove(intPreferencesKey("$service:a"))
-        it.remove(stringPreferencesKey("$service:k"))
-        it.remove(stringPreferencesKey("$service:keyAlias"))
-      }
+    editPreferences {
+      it.remove(keyForUsername)
+      it.remove(keyForPassword)
+      it.remove(keyForCipherStorage)
+      it.remove(intPreferencesKey("$service:a"))
+      it.remove(stringPreferencesKey("$service:k"))
+      it.remove(stringPreferencesKey("$service:keyAlias"))
     }
   }
 
@@ -106,19 +125,17 @@ class DataStorePrefsStorage(
     val keyForUsername = stringPreferencesKey(getKeyForUsername(service))
     val keyForPassword = stringPreferencesKey(getKeyForPassword(service))
     val keyForCipherStorage = stringPreferencesKey(getKeyForCipherStorage(service))
-    callSuspendable {
-      prefs.edit {
-        it[keyForUsername] = Base64.encodeToString(encryptionResult.username, Base64.DEFAULT)
-        it[keyForPassword] = Base64.encodeToString(encryptionResult.password, Base64.DEFAULT)
-        // Every supported writer replaces :c, including older versions that use the service key.
-        val cipher = encryptionResult.cipherName
-        it[keyForCipherStorage] = if (keyAlias == null) cipher else "$cipher:$keyAlias"
-        it.remove(stringPreferencesKey("$service:keyAlias"))
-        val authKey = intPreferencesKey("$service:a")
-        if (authenticators == null) it.remove(authKey) else it[authKey] = authenticators
-        val kindKey = stringPreferencesKey("$service:k")
-        if (credentialKind == null) it.remove(kindKey) else it[kindKey] = credentialKind
-      }
+    editPreferences {
+      it[keyForUsername] = Base64.encodeToString(encryptionResult.username, Base64.DEFAULT)
+      it[keyForPassword] = Base64.encodeToString(encryptionResult.password, Base64.DEFAULT)
+      // Every supported writer replaces :c, including older versions that use the service key.
+      val cipher = encryptionResult.cipherName
+      it[keyForCipherStorage] = if (keyAlias == null) cipher else "$cipher:$keyAlias"
+      it.remove(stringPreferencesKey("$service:keyAlias"))
+      val authKey = intPreferencesKey("$service:a")
+      if (authenticators == null) it.remove(authKey) else it[authKey] = authenticators
+      val kindKey = stringPreferencesKey("$service:k")
+      if (credentialKind == null) it.remove(kindKey) else it[kindKey] = credentialKind
     }
   }
 

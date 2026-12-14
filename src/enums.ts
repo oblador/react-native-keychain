@@ -262,9 +262,8 @@ export enum ERROR_CODE {
    * Unable to access iOS Keychain or Android KeyStore. This includes I/O errors, memory allocation failures,
    * storage unavailability, or system-level storage access problems.
    *
-   * Users should try restarting the app or device, freeing up storage space, or checking device storage
-   * health. If issues persist, users should consider disabling biometric/passcode authentication in favour
-   * of alternative authentication methods. This error cannot be resolved by retrying the operation.
+   * A later attempt may succeed after a temporary storage or Keystore failure clears.
+   * This error alone does not mean that the credential is missing or that its key was invalidated.
    */
   STORAGE_ACCESS_ERROR = 'E_STORAGE_ACCESS_ERROR',
   /**

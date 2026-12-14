@@ -35,9 +35,10 @@ describe('Public API through TurboModules and native storage', () => {
   });
 
   it('preserves result shapes, identifiers, overwrite and isolation for both credential APIs', async () => {
-    // This batch runs both APIs' storage lifecycles sequentially. Hosted iOS
-    // simulators can exceed the per-action wait while the batch is still pending.
-    await run('contract', device.getPlatform() === 'ios' ? 60000 : 15000);
+    // This batch exercises both APIs. The first Keychain write alone can
+    // take over a minute on a hosted iOS simulator.
+    const iosTimeout = process.env.CI ? 120000 : 60000;
+    await run('contract', device.getPlatform() === 'ios' ? iosTimeout : 15000);
     if (device.getPlatform() === 'android') {
       for (const kind of ['generic', 'internet']) {
         await select(kind);
@@ -49,7 +50,11 @@ describe('Public API through TurboModules and native storage', () => {
   it('reads both credential types after a real process restart', async () => {
     await run('seed');
     await device.launchApp({ newInstance: true });
-    await run('persisted');
+    // After relaunch, the first Keychain read can also be slow on CI.
+    await run(
+      'persisted',
+      device.getPlatform() === 'ios' && process.env.CI ? 60000 : 15000
+    );
   });
 
   for (const kind of ['generic', 'internet']) {

@@ -38,8 +38,12 @@ import kotlinx.coroutines.sync.withLock
 
 @ReactModule(name = KeychainModule.KEYCHAIN_MODULE)
 @Suppress("unused")
-class KeychainModule(reactContext: ReactApplicationContext) :
-  NativeKeychainManagerSpec(reactContext) {
+class KeychainModule @VisibleForTesting internal constructor(
+  reactContext: ReactApplicationContext,
+  createStorage: (CoroutineScope) -> PrefsStorageBase,
+) : NativeKeychainManagerSpec(reactContext) {
+  constructor(reactContext: ReactApplicationContext) : this(reactContext, { DataStorePrefsStorage(reactContext, it) })
+
   @StringDef(
     AccessControl.NONE,
     AccessControl.USER_PRESENCE,
@@ -149,7 +153,7 @@ class KeychainModule(reactContext: ReactApplicationContext) :
   // region Initialization
   /** Default constructor. */
   init {
-    prefsStorage = DataStorePrefsStorage(reactContext, coroutineScope)
+    prefsStorage = createStorage(coroutineScope)
     addCipherStorageToMap(CipherStorageKeystoreAesCbc(reactContext))
     addCipherStorageToMap(CipherStorageKeystoreAesGcm(reactContext, false))
     addCipherStorageToMap(CipherStorageKeystoreAesGcm(reactContext, true))
@@ -256,21 +260,23 @@ class KeychainModule(reactContext: ReactApplicationContext) :
     }
 
     val replacing = key.alias != existingAlias
-    val keyAlias = if (replacing) key.alias else previous?.keyAlias
+    val storedAlias = if (replacing) key.alias else previous?.keyAlias
     try {
-      prefsStorage.storeEncryptedEntry(service, result, authenticators, credentialKind, keyAlias)
+      prefsStorage.storeEncryptedEntry(service, result, authenticators, credentialKind, storedAlias)
     } catch (e: IOException) {
-      // DataStore aborts the edit on an I/O failure. Cancellation can race with commit.
-      if (key.generated) storage.discardKey(key.alias)
-      throw e
-    }
-    if (replacing && previous != null) {
-      try {
-        removeCredentialKey(service, previous)
-      } catch (e: Exception) {
-        Log.w(KEYCHAIN_MODULE, "Could not remove the previous Keystore key after replacement", e)
+      // Discard a generated key only when storage confirms it is not in use.
+      if (key.generated) {
+        try {
+          val current = prefsStorage.getKeyReference(service)
+          val generatedAlias = key.alias.ifEmpty { storage.getDefaultAliasServiceName() }
+          if (current == null || keyAlias(service, current) != generatedAlias) storage.discardKey(key.alias)
+        } catch (readError: Exception) {
+          e.addSuppressed(readError)
+        }
       }
+      throw KeyStoreAccessException("Could not store the credential", e)
     }
+    if (replacing && previous != null) removeCredentialKey(service, previous)
   }
 
   private fun CipherStorage.discardKey(alias: String) {
@@ -286,14 +292,19 @@ class KeychainModule(reactContext: ReactApplicationContext) :
     entry.keyAlias ?: service.ifEmpty { getCipherStorageByName(entry.cipherStorageName)?.getDefaultAliasServiceName() }
 
   private fun removeCredentialKey(service: String, entry: PrefsStorageBase.KeyReference) {
-    val alias = keyAlias(service, entry) ?: return
-    // The empty service and a service named after a cipher's default alias can share a legacy key.
-    if (entry.keyAlias == null && cipherStorageMap.values.any { it.getDefaultAliasServiceName() == alias }) {
-      val otherService = if (service.isEmpty()) alias else ""
-      val other = prefsStorage.getKeyReference(otherService)
-      if (other != null && keyAlias(otherService, other) == alias) return
+    try {
+      val alias = keyAlias(service, entry) ?: return
+      // The empty service and a service named after a cipher's default alias can share a legacy key.
+      if (entry.keyAlias == null && cipherStorageMap.values.any { it.getDefaultAliasServiceName() == alias }) {
+        val otherService = if (service.isEmpty()) alias else ""
+        val other = prefsStorage.getKeyReference(otherService)
+        if (other != null && keyAlias(otherService, other) == alias) return
+      }
+      getCipherStorageByName(entry.cipherStorageName)?.removeKey(alias)
+    } catch (e: Exception) {
+      // The replacement or reset has already committed.
+      Log.w(KEYCHAIN_MODULE, "Could not remove the previous Keystore key", e)
     }
-    getCipherStorageByName(entry.cipherStorageName)?.removeKey(alias)
   }
 
   @ReactMethod
@@ -406,9 +417,11 @@ class KeychainModule(reactContext: ReactApplicationContext) :
       mutex.withLock {
         try {
           val entry = prefsStorage.getKeyReference(alias)
-          if (entry != null) removeCredentialKey(alias, entry)
           prefsStorage.removeEntry(alias)
+          if (entry != null) removeCredentialKey(alias, entry)
           promise.resolve(true)
+        } catch (e: IOException) {
+          promise.reject(Errors.E_STORAGE_ACCESS_ERROR, e)
         } catch (e: KeyStoreAccessException) {
           Log.e(KEYCHAIN_MODULE, e.message ?: e.javaClass.simpleName)
           promise.reject(Errors.E_STORAGE_ACCESS_ERROR, e)
@@ -428,25 +441,24 @@ class KeychainModule(reactContext: ReactApplicationContext) :
 
   @ReactMethod
   override fun hasInternetCredentialsForOptions(options: ReadableMap, promise: Promise) {
-    val server = options.getString(Maps.SERVER)
-    val alias = getAliasOrDefault(server)
-    if (prefsStorage.getKeyReference(alias) == null) {
-      Log.e(KEYCHAIN_MODULE, "No entry found for service: $alias")
-      promise.resolve(false)
-      return
-    }
-    promise.resolve(true)
+    hasCredentials(getAliasOrDefault(options.getString(Maps.SERVER)), promise)
   }
 
   @ReactMethod
   override fun hasGenericPasswordForOptions(options: ReadableMap?, promise: Promise) {
-    val service = getServiceOrDefault(options)
-    if (prefsStorage.getKeyReference(service) == null) {
-      Log.e(KEYCHAIN_MODULE, "No entry found for service: $service")
-      promise.resolve(false)
-      return
+    hasCredentials(getServiceOrDefault(options), promise)
+  }
+
+  private fun hasCredentials(service: String, promise: Promise) {
+    coroutineScope.launch {
+      mutex.withLock {
+        try {
+          promise.resolve(prefsStorage.getKeyReference(service) != null)
+        } catch (e: Exception) {
+          promise.reject(Errors.E_STORAGE_ACCESS_ERROR, e)
+        }
+      }
     }
-    promise.resolve(true)
   }
 
   @ReactMethod
