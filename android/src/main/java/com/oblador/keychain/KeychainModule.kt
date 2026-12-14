@@ -353,10 +353,10 @@ class KeychainModule(reactContext: ReactApplicationContext) :
           credentials.putString(Maps.STORAGE, cipher.getCipherStorageName())
           promise.resolve(credentials)
         } catch (e: KeyStoreAccessException) {
-          Log.e(KEYCHAIN_MODULE, e.message!!)
+          Log.e(KEYCHAIN_MODULE, e.message ?: e.javaClass.simpleName)
           promise.reject(Errors.E_STORAGE_ACCESS_ERROR, e)
         } catch (e: KeychainException) {
-          Log.e(KEYCHAIN_MODULE, e.message!!)
+          Log.e(KEYCHAIN_MODULE, e.message ?: e.javaClass.simpleName)
           promise.reject(e.errorCode, e)
         } catch (fail: Throwable) {
           Log.e(KEYCHAIN_MODULE, fail.message, fail)
@@ -410,7 +410,7 @@ class KeychainModule(reactContext: ReactApplicationContext) :
           prefsStorage.removeEntry(alias)
           promise.resolve(true)
         } catch (e: KeyStoreAccessException) {
-          Log.e(KEYCHAIN_MODULE, e.message!!)
+          Log.e(KEYCHAIN_MODULE, e.message ?: e.javaClass.simpleName)
           promise.reject(Errors.E_STORAGE_ACCESS_ERROR, e)
         } catch (fail: Throwable) {
           Log.e(KEYCHAIN_MODULE, fail.message, fail)
