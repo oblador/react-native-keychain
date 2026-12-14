@@ -12,6 +12,7 @@ import com.facebook.react.soloader.OpenSourceMergedSoMapping
 import com.facebook.soloader.SoLoader
 import com.oblador.keychain.cipherStorage.CipherStorageKeystoreAesGcm
 import com.oblador.keychain.cipherStorage.CipherStorageKeystoreRsaEcb
+import com.oblador.keychain.exceptions.KeyStoreAccessException
 import com.oblador.keychain.resultHandler.ResultHandlerNonInteractive
 import org.junit.After
 import org.junit.Assert.*
@@ -72,6 +73,18 @@ class KeychainModuleTest {
         else module.hasGenericPasswordForOptions(options(), it)
       })
     }
+  }
+
+  @Test fun decryptionFailureWithoutAMessageRejectsWithTheOriginalErrorCode() {
+    val options = options().apply { putString("storage", "KeystoreAESGCM_NoAuth") }
+    assertTrue(call { module.setGenericPasswordForOptions(options, "user", "original", it) } is ReadableMap)
+    val faulty = object : CipherStorageKeystoreAesGcm(NativeTestContext(context), false) {
+      override fun decryptBytes(key: Key, bytes: ByteArray): String {
+        throw KeyStoreAccessException(null)
+      }
+    }
+    module.addCipherStorageToMap(faulty)
+    assertEquals(Rejected("E_STORAGE_ACCESS_ERROR"), call { module.getGenericPasswordForOptions(options, it) })
   }
 
   @Test fun concurrentWritesKeepCredentialPairsTogetherAndResetIsIdempotent() {
