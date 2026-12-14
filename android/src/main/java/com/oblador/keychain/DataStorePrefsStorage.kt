@@ -10,17 +10,14 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
-import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.oblador.keychain.PrefsStorageBase.Companion.KEYCHAIN_DATA
 import com.oblador.keychain.PrefsStorageBase.Companion.getKeyForCipherStorage
 import com.oblador.keychain.PrefsStorageBase.Companion.getKeyForPassword
 import com.oblador.keychain.PrefsStorageBase.Companion.getKeyForUsername
 import com.oblador.keychain.PrefsStorageBase.Companion.isKeyForCipherStorage
-import com.oblador.keychain.PrefsStorageBase.KeyCleanup
 import com.oblador.keychain.PrefsStorageBase.KeyReference
 import com.oblador.keychain.PrefsStorageBase.ResultSet
-import com.oblador.keychain.PrefsStorageBase.RetiredKey
 import com.oblador.keychain.cipherStorage.CipherStorage
 import com.oblador.keychain.exceptions.KeyStoreAccessException
 import kotlinx.coroutines.CoroutineScope
@@ -39,7 +36,6 @@ class DataStorePrefsStorage(
     scope = coroutineScope,
   )
   private val prefs: DataStore<Preferences> = reactContext.prefs
-  private val retiredKeys = stringSetPreferencesKey("RNKeychain-retired-keys")
   private var verifyCache = false
 
   private val prefsData: Preferences get() = callSuspendable {
@@ -65,61 +61,22 @@ class DataStorePrefsStorage(
     )
   }
 
-  private fun Preferences.hasPayload(service: String) =
-    contains(stringPreferencesKey(getKeyForUsername(service))) &&
-      contains(stringPreferencesKey(getKeyForPassword(service)))
-
-  override fun getKeyReference(service: String): KeyReference? =
-    prefsData.run { if (hasPayload(service)) keyReference(service) else null }
-
-  private fun Preferences.keyReferences(): Map<String, KeyReference> {
-    // Include partial entries when checking whether another record still uses a key.
-    return asMap().keys.mapNotNull { key ->
-      if (!isKeyForCipherStorage(key.name)) return@mapNotNull null
-      val service = key.name.removeSuffix(":c")
-      keyReference(service)?.let { service to it }
-    }.toMap()
+  override fun getKeyReference(service: String): KeyReference? {
+    val snapshot = prefsData
+    // A partial record is insufficient to establish ownership of a Keystore alias.
+    if (!snapshot.contains(stringPreferencesKey(getKeyForUsername(service))) ||
+      !snapshot.contains(stringPreferencesKey(getKeyForPassword(service)))) return null
+    return snapshot.keyReference(service)
   }
 
-  private fun RetiredKey.encode() = "$retiredAt:$cipherStorageName:$alias"
-
-  private fun editEntry(service: String, edit: (MutablePreferences) -> Unit): KeyCleanup? {
-    val committed = editPreferences { snapshot ->
-      val old = snapshot.keyReference(service)
-      // Only a complete record establishes ownership of an implicit service alias.
-      val owned = old?.keyAlias?.let { CipherStorage.KeyForWrite.isReplacement(it) }
-        ?: snapshot.hasPayload(service)
-      edit(snapshot)
-      if (old != null && owned && old != snapshot.keyReference(service)) {
-        // Record the old alias atomically with the replacement or reset. A crash
-        // before Keystore deletion leaves enough information for the next write.
-        val retired = RetiredKey(old.cipherStorageName, old.keyAlias ?: service, System.currentTimeMillis())
-        snapshot[retiredKeys] = snapshot[retiredKeys].orEmpty() + retired.encode()
-      }
-    }
-    val pending = committed[retiredKeys] ?: return null
-    val keys = pending.mapNotNullTo(mutableSetOf()) {
-      val fields = it.split(':', limit = 3) // Service names can contain colons.
-      if (fields.size != 3) return@mapNotNullTo null
-      RetiredKey(fields[1], fields[2], fields[0].toLongOrNull() ?: return@mapNotNullTo null)
-    }
-    return KeyCleanup(keys, committed.keyReferences())
-  }
-
-  override fun forgetRetiredKeys(keys: Set<RetiredKey>) {
-    editPreferences {
-      val remaining = it[retiredKeys].orEmpty() - keys.map { key -> key.encode() }.toSet()
-      if (remaining.isEmpty()) it.remove(retiredKeys) else it[retiredKeys] = remaining
-    }
-  }
-
-  private fun editPreferences(edit: (MutablePreferences) -> Unit): Preferences =
+  private fun editPreferences(edit: (MutablePreferences) -> Unit) {
     try {
       callSuspendable { prefs.edit { edit(it) } }
     } catch (e: IOException) {
       verifyCache = true
       throw e
     }
+  }
 
   override fun getEncryptedEntry(service: String): ResultSet? {
     val snapshot = prefsData
@@ -144,11 +101,11 @@ class DataStorePrefsStorage(
   override fun getInternetServers(includeLegacy: Boolean): Set<String> =
     CredentialMetadata.internetServers(prefsData, includeLegacy)
 
-  override fun removeEntry(service: String): KeyCleanup? {
+  override fun removeEntry(service: String) {
     val keyForUsername = stringPreferencesKey(getKeyForUsername(service))
     val keyForPassword = stringPreferencesKey(getKeyForPassword(service))
     val keyForCipherStorage = stringPreferencesKey(getKeyForCipherStorage(service))
-    return editEntry(service) {
+    editPreferences {
       it.remove(keyForUsername)
       it.remove(keyForPassword)
       it.remove(keyForCipherStorage)
@@ -164,11 +121,11 @@ class DataStorePrefsStorage(
     authenticators: Int?,
     credentialKind: String?,
     keyAlias: String?,
-  ): KeyCleanup? {
+  ) {
     val keyForUsername = stringPreferencesKey(getKeyForUsername(service))
     val keyForPassword = stringPreferencesKey(getKeyForPassword(service))
     val keyForCipherStorage = stringPreferencesKey(getKeyForCipherStorage(service))
-    return editEntry(service) {
+    editPreferences {
       it[keyForUsername] = Base64.encodeToString(encryptionResult.username, Base64.DEFAULT)
       it[keyForPassword] = Base64.encodeToString(encryptionResult.password, Base64.DEFAULT)
       // Every supported writer replaces :c, including older versions that use the service key.

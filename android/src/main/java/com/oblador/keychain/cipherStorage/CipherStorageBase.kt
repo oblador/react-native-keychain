@@ -109,25 +109,16 @@ abstract class CipherStorageBase(protected val applicationContext: Context) : Ci
   }
 
   /** Remove key with provided name from security storage. */
-  override fun removeKey(alias: String, retiredAt: Long?) {
+  override fun removeKey(alias: String) {
     val safeAlias = getDefaultAliasIfEmpty(alias, getDefaultAliasServiceName())
     val ks = getKeyStoreAndLoad()
 
     try {
-      if (retiredAt != null) {
-        // A previous attempt may have deleted the key before cleanup was acknowledged.
-        val created = ks.getCreationDate(safeAlias)
-        if (created == null) {
-          // Android can also return null for a provider error. Confirm absence before
-          // acknowledging cleanup, and retry later if the key's age is uncertain.
-          if (lookupKey(safeAlias) == null) return
-          throw KeyStoreAccessException("Could not verify the retired key's creation date")
-        }
-        if (created.time > retiredAt) return
+      if (ks.containsAlias(safeAlias)) {
+        ks.deleteEntry(safeAlias)
       }
-      ks.deleteEntry(safeAlias)
-    } catch (e: KeyStoreException) {
-      throw KeyStoreAccessException("Could not remove the Keystore key", e)
+    } catch (ignored: GeneralSecurityException) {
+      /* only one exception can be raised by code: 'KeyStore is not loaded' */
     }
   }
 

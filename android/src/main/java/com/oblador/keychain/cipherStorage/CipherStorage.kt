@@ -19,12 +19,7 @@ interface CipherStorage {
     internal var generated = false
 
     internal companion object {
-      private const val PREFIX = "RNKeychain-replacement-"
-
-      fun replacement() = KeyForWrite("$PREFIX${UUID.randomUUID()}")
-
-      fun isReplacement(alias: String): Boolean = alias.startsWith(PREFIX) &&
-        runCatching { "$PREFIX${UUID.fromString(alias.removePrefix(PREFIX))}" == alias }.getOrDefault(false)
+      fun replacement() = KeyForWrite("RNKeychain-replacement-${UUID.randomUUID()}")
     }
   }
 
@@ -97,9 +92,9 @@ interface CipherStorage {
   /** Select a key without modifying the alias of a committed credential. */
   fun selectKeyForWrite(alias: String, previousCipher: String?, level: SecurityLevel): KeyForWrite
 
-  /** Skip aliases that have been reused since the credential was retired. */
+  /** Remove key (by alias) from storage. */
   @Throws(KeyStoreAccessException::class)
-  fun removeKey(alias: String, retiredAt: Long? = null)
+  fun removeKey(alias: String)
 
   /**
    * Return all keys present in this storage.

@@ -13,7 +13,6 @@ import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactMethod
 import com.facebook.react.bridge.ReadableMap
 import com.facebook.react.module.annotations.ReactModule
-import com.oblador.keychain.PrefsStorageBase.KeyCleanup
 import com.oblador.keychain.cipherStorage.CipherCache
 import com.oblador.keychain.cipherStorage.CipherStorage
 import com.oblador.keychain.cipherStorage.CipherStorage.DecryptionResult
@@ -260,8 +259,9 @@ class KeychainModule @VisibleForTesting internal constructor(
       encrypt(key)
     }
 
-    val storedAlias = if (key.alias != existingAlias) key.alias else previous?.keyAlias
-    val cleanup = try {
+    val replacing = key.alias != existingAlias
+    val storedAlias = if (replacing) key.alias else previous?.keyAlias
+    try {
       prefsStorage.storeEncryptedEntry(service, result, authenticators, credentialKind, storedAlias)
     } catch (e: IOException) {
       // Discard a generated key only when storage confirms it is not in use.
@@ -276,37 +276,34 @@ class KeychainModule @VisibleForTesting internal constructor(
       }
       throw KeyStoreAccessException("Could not store the credential", e)
     }
-    cleanUpRetiredKeys(cleanup)
+    if (replacing && previous != null) removeCredentialKey(service, previous)
   }
 
-  private fun CipherStorage.discardKey(alias: String, retiredAt: Long? = null): Boolean =
+  private fun CipherStorage.discardKey(alias: String) {
     try {
-      removeKey(alias, retiredAt)
-      true
+      removeKey(alias)
     } catch (e: Exception) {
       // Cleanup must not mask a failed write or report failure after a successful commit.
       Log.w(KEYCHAIN_MODULE, "Could not remove unused Keystore key", e)
-      false
     }
+  }
 
   private fun keyAlias(service: String, entry: PrefsStorageBase.KeyReference): String? =
-    (entry.keyAlias ?: service).ifEmpty { getCipherStorageByName(entry.cipherStorageName)?.getDefaultAliasServiceName() }
+    entry.keyAlias ?: service.ifEmpty { getCipherStorageByName(entry.cipherStorageName)?.getDefaultAliasServiceName() }
 
-  private fun cleanUpRetiredKeys(cleanup: KeyCleanup?) {
-    if (cleanup == null) return
+  private fun removeCredentialKey(service: String, entry: PrefsStorageBase.KeyReference) {
     try {
-      // Check every owner, including shared legacy default keys and aliases reused by older writers.
-      val active = cleanup.references.mapTo(mutableSetOf()) { (service, entry) ->
-        keyAlias(service, entry)
+      val alias = keyAlias(service, entry) ?: return
+      // The empty service and a service named after a cipher's default alias can share a legacy key.
+      if (entry.keyAlias == null && cipherStorageMap.values.any { it.getDefaultAliasServiceName() == alias }) {
+        val otherService = if (service.isEmpty()) alias else ""
+        val other = prefsStorage.getKeyReference(otherService)
+        if (other != null && keyAlias(otherService, other) == alias) return
       }
-      val completed = cleanup.pending.filterTo(mutableSetOf()) { key ->
-        val storage = getCipherStorageByName(key.cipherStorageName) ?: return@filterTo true
-        val alias = key.alias.ifEmpty { storage.getDefaultAliasServiceName() }
-        alias in active || storage.discardKey(alias, key.retiredAt)
-      }
-      if (completed.isNotEmpty()) prefsStorage.forgetRetiredKeys(completed)
+      getCipherStorageByName(entry.cipherStorageName)?.removeKey(alias)
     } catch (e: Exception) {
-      Log.w(KEYCHAIN_MODULE, "Could not complete Keystore cleanup. Will retry on the next write.", e)
+      // The replacement or reset has already committed.
+      Log.w(KEYCHAIN_MODULE, "Could not remove the previous Keystore key", e)
     }
   }
 
@@ -419,8 +416,12 @@ class KeychainModule @VisibleForTesting internal constructor(
     coroutineScope.launch {
       mutex.withLock {
         try {
-          cleanUpRetiredKeys(prefsStorage.removeEntry(alias))
+          val entry = prefsStorage.getKeyReference(alias)
+          prefsStorage.removeEntry(alias)
+          if (entry != null) removeCredentialKey(alias, entry)
           promise.resolve(true)
+        } catch (e: IOException) {
+          promise.reject(Errors.E_STORAGE_ACCESS_ERROR, e)
         } catch (e: KeyStoreAccessException) {
           Log.e(KEYCHAIN_MODULE, e.message ?: e.javaClass.simpleName)
           promise.reject(Errors.E_STORAGE_ACCESS_ERROR, e)

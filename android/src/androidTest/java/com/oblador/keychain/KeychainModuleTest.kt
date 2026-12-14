@@ -274,8 +274,7 @@ class KeychainModuleTest {
     assertEquals(Rejected("E_STORAGE_ACCESS_ERROR"), call { module.hasInternetCredentialsForOptions(options(), it) })
   }
 
-  @Test fun failedRenameDiscardsTheUncommittedKeyAndDoesNotExposeCachedCredentials() {
-    assertEquals(false, call { module.hasGenericPasswordForOptions(options(), it) })
+  private fun withBlockedRename(action: () -> Unit) {
     val file = context.preferencesDataStoreFile("RN_KEYCHAIN")
     val scratch = File("$file.tmp")
     val parent = file.parentFile!!
@@ -284,12 +283,28 @@ class KeychainModuleTest {
     assertTrue(scratch.createNewFile())
     assertTrue(parent.setWritable(false, false))
     try {
-      assertEquals(Rejected("E_STORAGE_ACCESS_ERROR"), call {
-        module.setGenericPasswordForOptions(options(), "user", "saved", it)
-      })
+      action()
     } finally {
       parent.setWritable(true)
       scratch.delete()
+    }
+  }
+
+  @Test fun failedResetKeepsTheOriginalCredentialReadable() {
+    assertTrue(call { module.setGenericPasswordForOptions(options(), "user", "original", it) } is ReadableMap)
+    withBlockedRename {
+      assertEquals(Rejected("E_STORAGE_ACCESS_ERROR"), call { module.resetGenericPasswordForOptions(options(), it) })
+    }
+    val read = call { module.getGenericPasswordForOptions(options(), it) } as ReadableMap
+    assertEquals("original", read.getString("password"))
+  }
+
+  @Test fun failedRenameDiscardsTheUncommittedKeyAndDoesNotExposeCachedCredentials() {
+    assertEquals(false, call { module.hasGenericPasswordForOptions(options(), it) })
+    withBlockedRename {
+      assertEquals(Rejected("E_STORAGE_ACCESS_ERROR"), call {
+        module.setGenericPasswordForOptions(options(), "user", "saved", it)
+      })
     }
     assertEquals(false, call { module.getGenericPasswordForOptions(options(), it) })
     assertFalse(KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.containsAlias(service))
@@ -305,7 +320,7 @@ class KeychainModuleTest {
         override fun storeEncryptedEntry(
           service: String, encryptionResult: EncryptionResult, authenticators: Int?,
           credentialKind: String?, keyAlias: String?,
-        ): PrefsStorageBase.KeyCleanup? {
+        ) {
           storage.storeEncryptedEntry(service, encryptionResult, authenticators, credentialKind, keyAlias)
           throw IOException("Injected after DataStore committed")
         }
@@ -320,67 +335,6 @@ class KeychainModuleTest {
       assertEquals(cipher, read.getString("storage"))
       assertEquals("saved", read.getString("password"))
     }
-  }
-
-  @Test fun failedKeyCleanupIsRetriedAfterReopeningWithoutLosingTheReplacement() {
-    val cipher = object : CipherStorageKeystoreAesGcm(NativeTestContext(context), false) {
-      override fun removeKey(alias: String, retiredAt: Long?) = throw KeyStoreAccessException("Keystore unavailable")
-    }
-    module.addCipherStorageToMap(cipher)
-    val initial = options().apply { putString("storage", cipher.getCipherStorageName()) }
-    assertTrue(call { module.setGenericPasswordForOptions(initial, "user", "old", it) } is ReadableMap)
-    val options = options().apply { putString("storage", "KeystoreAESCBC") }
-    val replacement = call { module.setGenericPasswordForOptions(options, "user", "new", it) } as ReadableMap
-    assertEquals("KeystoreAESCBC", replacement.getString("storage"))
-    assertTrue(service in cipher.getAllKeys())
-    module.invalidate()
-    module = KeychainModule(NativeTestContext(context))
-    assertEquals("new", (call { module.getGenericPasswordForOptions(options, it) } as ReadableMap).getString("password"))
-    assertTrue(call { module.setGenericPasswordForOptions(options, "user", "updated", it) } is ReadableMap)
-    assertFalse(service in cipher.getAllKeys())
-    assertEquals("updated", (call { module.getGenericPasswordForOptions(options, it) } as ReadableMap).getString("password"))
-  }
-
-  @Test fun resetOfPartialRecordOnlyRemovesAnExplicitReplacementKey() {
-    val cipher = CipherStorageKeystoreAesGcm(NativeTestContext(context), false)
-    val rotated = "RNKeychain-replacement-${UUID.randomUUID()}"
-    val unrelated = "RNKeychain-replacement-${UUID.randomUUID()}"
-    try {
-      for (alias in listOf(service, rotated, unrelated)) {
-        cipher.generateKeyAndStoreUnderAlias(alias, SecurityLevel.ANY)
-      }
-      assertTrue(context.getSharedPreferences("RN_KEYCHAIN", Context.MODE_PRIVATE).edit()
-        .putString("$service:c", "${cipher.getCipherStorageName()}:$rotated")
-        .putString("$service:u", "AQ==")
-        .commit())
-      assertEquals(false, call { module.hasGenericPasswordForOptions(options(), it) })
-      assertEquals(true, call { module.resetGenericPasswordForOptions(options(), it) })
-      assertTrue(service in cipher.getAllKeys())
-      assertTrue(unrelated in cipher.getAllKeys())
-      assertFalse(rotated in cipher.getAllKeys())
-    } finally {
-      cipher.removeKey(rotated)
-      cipher.removeKey(unrelated)
-    }
-  }
-
-  @Test fun cleanupRetryLeavesAReusedAliasAlone() {
-    val cipher = object : CipherStorageKeystoreAesGcm(NativeTestContext(context), false) {
-      override fun removeKey(alias: String, retiredAt: Long?) {
-        super.removeKey(alias, retiredAt)
-        throw KeyStoreAccessException("Could not confirm deletion")
-      }
-    }
-    module.addCipherStorageToMap(cipher)
-    val options = options().apply { putString("storage", cipher.getCipherStorageName()) }
-    assertTrue(call { module.setGenericPasswordForOptions(options, "user", "old", it) } is ReadableMap)
-    assertEquals(true, call { module.resetGenericPasswordForOptions(options, it) })
-    assertFalse(service in cipher.getAllKeys())
-    val other = CipherStorageKeystoreAesGcm(NativeTestContext(context), false)
-    other.generateKeyAndStoreUnderAlias(service, SecurityLevel.ANY)
-    module.addCipherStorageToMap(other)
-    assertEquals(true, call { module.resetGenericPasswordForOptions(options, it) })
-    assertTrue(service in other.getAllKeys())
   }
 
   @Test fun rsaOverwriteReplacesAPairWhosePublicKeyStillEncryptsAfterPrivateKeyInvalidation() {
