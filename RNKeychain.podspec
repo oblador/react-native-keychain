@@ -17,7 +17,10 @@ Pod::Spec.new do |s|
   s.source         = { :git => "https://github.com/oblador/react-native-keychain.git", :tag => "v#{s.version}" }
   s.source_files   = 'ios/RNKeychainManager/**/*.{h,m,mm,cpp}'
   s.preserve_paths = "**/*.js"
-  s.frameworks     = 'Security', 'LocalAuthentication'
+  s.frameworks = 'Security'
+  s.ios.frameworks = 'LocalAuthentication'
+  s.osx.frameworks = 'LocalAuthentication'
+  s.visionos.frameworks = 'LocalAuthentication' if s.respond_to?(:visionos)
 
   install_modules_dependencies(s)
 end
