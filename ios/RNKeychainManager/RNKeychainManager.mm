@@ -7,7 +7,9 @@
 //
 
 #import <Security/Security.h>
+#if !TARGET_OS_TV
 #import <LocalAuthentication/LocalAuthentication.h>
+#endif
 #import "RNKeychainManager.h"
 #import <React/RCTConvert.h>
 

@@ -39,7 +39,10 @@ let package = Package(
             ],
             linkerSettings: [
                 .linkedFramework("Security"),
-                .linkedFramework("LocalAuthentication"),
+                .linkedFramework(
+                    "LocalAuthentication",
+                    .when(platforms: [.iOS, .macOS, .visionOS])
+                ),
             ]
         ),
     ],
